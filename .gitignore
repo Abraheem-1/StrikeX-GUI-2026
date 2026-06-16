@@ -1,0 +1,9 @@
+﻿bin/
+obj/
+.vs/
+*.user
+*.suo
+packages/
+*.dll
+*.exe
+*.pdb

@@ -136,7 +136,7 @@
                    Foreground="{StaticResource TextWhite}"
                    FontFamily="Arial" FontSize="12" FontWeight="Bold"
                    BorderThickness="0"
-                   PreviewMouseLeftButtonUp="EmergencyStopButton_Released"/>
+                   Click="EmergencyStopButton_Released"/>
         </Grid>
 
         <!-- Main Content Area -->
@@ -420,7 +420,7 @@
                                 <ComboBox x:Name="ModeComboBox" Margin="0,2" SelectedIndex="0"
                                           Height="25" Background="#2A2B30" Foreground="Black">
                                     <ComboBoxItem Content="Manuel"/>
-                                    <ComboBoxItem Content="Yari Otomatik"/>
+                                    <ComboBoxItem Content="Yarı-Otomatik"/>
                                     <ComboBoxItem Content="Tam Otomatik"/>
                                     <ComboBoxItem Content="Özel"/>
                                 </ComboBox>

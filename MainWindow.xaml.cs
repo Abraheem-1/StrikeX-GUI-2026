@@ -884,7 +884,7 @@ namespace HSS_GUI_Real_Data_with_ROS2
 
                 var data = new OperationData
                 {
-                    Mode = "Yari Otomatik",
+                    Mode = "Yarı-Otomatik",
                     DetectionMode = "Dost-Dusman",
                     Target = "daire",
                     Color = "mavi",
@@ -1327,28 +1327,20 @@ namespace HSS_GUI_Real_Data_with_ROS2
         }
 
         private bool emergencyActive = false;
-        private void EmergencyStopButton_Released(object sender, MouseButtonEventArgs e)
+        private void EmergencyStopButton_Released(object sender, RoutedEventArgs e)
         {
-            Dispatcher.Invoke(() =>
+            if (ros == null || !ros.IsConnected)
             {
-                if (ros == null || !ros.IsConnected)
-                {
-                    Console.WriteLine("❌ ROS not connected. Cannot send emergency stop.");
-                    return;
-                }
-
-                emergencyActive = !emergencyActive;
-
-                var stopMsg = new JObject { ["data"] = emergencyActive };
-                ros.Publish("/system/emergency_stop", stopMsg);
-                Console.WriteLine($"🛑 Emergency stop set to: {emergencyActive}");
-
-                EmergencyStopButton.Background = emergencyActive
-                    ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(220, 50, 50))
-                    : new SolidColorBrush(System.Windows.Media.Color.FromRgb(240, 240, 240));
-            });
-
-            e.Handled = true;
+                Console.WriteLine("❌ ROS not connected. Cannot send emergency stop.");
+                return;
+            }
+            emergencyActive = !emergencyActive;
+            var stopMsg = new JObject { ["data"] = emergencyActive };
+            ros.Publish("/system/emergency_stop", stopMsg);
+            Console.WriteLine($"🛑 Emergency stop set to: {emergencyActive}");
+            EmergencyStopButton.Background = emergencyActive
+                ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(220, 50, 50))
+                : new SolidColorBrush(System.Windows.Media.Color.FromRgb(240, 240, 240));
         }
 
         private void SensitivitySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -1371,7 +1363,7 @@ namespace HSS_GUI_Real_Data_with_ROS2
         {
             bool emergencyActive = message["data"]?.ToObject<bool>() ?? false;
 
-            Dispatcher.Invoke(() =>
+            Dispatcher.BeginInvoke(() =>
             {
                 SystemStatusIndicator.Fill = emergencyActive ? (System.Windows.Media.Brush)Resources["SuccessGreen"] : System.Windows.Media.Brushes.Red;
                 SystemStatusText.Text = emergencyActive ? "Aktif" : "Durdu";

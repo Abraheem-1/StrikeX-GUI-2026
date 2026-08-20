@@ -2,7 +2,10 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:HSS_GUI_Real_Data_with_ROS2"
+             Title="StrikeX — Savunma Kontrol Sistemi"
              Width="1450" Height="824"
+             MinWidth="1280" MinHeight="760"
+             WindowState="Maximized"
              KeyDown="Window_KeyDown"
              KeyUp="Window_KeyUp"
              Loaded="Window_Loaded"
@@ -76,13 +79,48 @@
         <Style x:Key="ComboBoxStyle" TargetType="ComboBox">
             <Setter Property="FontFamily" Value="Arial"/>
             <Setter Property="FontSize" Value="12"/>
-            <Setter Property="Foreground" Value="{StaticResource BackgroundColor}"/>
+            <Setter Property="Foreground" Value="Black"/>
         </Style>
 
         <Style x:Key="NormalRadioButtonStyle" TargetType="RadioButton">
             <Setter Property="FontFamily" Value="Arial"/>
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="Foreground" Value="{StaticResource TextWhite}"/>
+        </Style>
+
+        <!-- Dark tab headers. The default WPF TabItem is light grey and looks
+             broken against this theme, so it gets an explicit template. -->
+        <Style x:Key="DarkTabItemStyle" TargetType="TabItem">
+            <Setter Property="Foreground" Value="#CCCCCC"/>
+            <Setter Property="FontFamily" Value="Arial"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Border x:Name="TabBorder"
+                                Background="#26282C"
+                                BorderBrush="{StaticResource PanelStroke}"
+                                BorderThickness="1,1,1,0"
+                                CornerRadius="3,3,0,0"
+                                Margin="0,0,2,0"
+                                Padding="10,4,10,4">
+                            <ContentPresenter ContentSource="Header"
+                                              HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="TabBorder" Property="Background" Value="#3A3E45"/>
+                                <Setter Property="Foreground" Value="White"/>
+                                <Setter Property="FontWeight" Value="Bold"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="TabBorder" Property="Background" Value="#31353B"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
 
     </Window.Resources>
@@ -96,76 +134,110 @@
 
         <!-- Header Content -->
         <Grid Height="60" VerticalAlignment="Top">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
             <!-- Title -->
-            <TextBlock Text="SAVUNMA KONTROL SİSTEMİ" 
+            <TextBlock Grid.Column="0" Text="STRIKEX"
                       Style="{StaticResource HeaderTextStyle}"
-                      Margin="20,0,0,0" 
+                      Margin="20,0,0,0"
                       VerticalAlignment="Center"/>
 
-            <!-- Status Indicators -->
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" 
-                       VerticalAlignment="Top" Margin="0,15,200,0">
-                <StackPanel Orientation="Vertical" Margin="0,0,20,0">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="Sistem Durumu:" Style="{StaticResource NormalTextStyle}" 
-                                  Foreground="{StaticResource TextGray}"/>
-                        <Ellipse x:Name="SystemStatusEllipse" Width="12" Height="12"
-                                 Fill="{StaticResource SuccessGreen}" Margin="10,0,5,0"/>
-                        <TextBlock x:Name="SystemStatusText_2" Text="Aktif"
-                                   Style="{StaticResource NormalTextStyle}" Foreground="{StaticResource SuccessGreen}"/>
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Margin="39,5,0,0">
-                        <TextBlock Text="Bağlantı:" Style="{StaticResource NormalTextStyle}" 
-                                  Foreground="{StaticResource TextGray}"/>
-                        <Ellipse x:Name="ConnectionStatusEllipse" Width="12" Height="12"
-                                 Fill="{StaticResource SuccessGreen}" Margin="10,0,5,0"/>
-                        <TextBlock x:Name="ConnectionStatusText_2" Text="Bağlı"
-                                   Style="{StaticResource NormalTextStyle}" Foreground="{StaticResource SuccessGreen}"/>
-                    </StackPanel>
-                </StackPanel>
-            </StackPanel>
+            <!-- Live status readouts, fed from /engagement/status,
+                 /turret/telemetry and /perception/status. The old panel here
+                 showed three hardcoded green lights driven by V1 topics that
+                 no longer exist. -->
+            <Grid Grid.Column="1" Margin="25,6,10,6">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
 
-            <!-- Emergency Stop Button -->
-            <Button Name="EmergencyStopButton"
-                    Content="ACİL DURDURMA" 
-                   Width="120" Height="40" 
-                   HorizontalAlignment="Right" 
+                <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="MOD:" Style="{StaticResource SmallTextStyle}" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="HdrModeText" Text="—" Margin="5,0,18,0"
+                               FontFamily="Arial" FontSize="13" FontWeight="Bold"
+                               Foreground="{StaticResource TextGray}" VerticalAlignment="Center"/>
+
+                    <TextBlock Text="FIRMWARE:" Style="{StaticResource SmallTextStyle}" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="HdrStateText" Text="—" Margin="5,0,18,0"
+                               FontFamily="Arial" FontSize="13" FontWeight="Bold"
+                               Foreground="{StaticResource TextGray}" VerticalAlignment="Center"/>
+
+                    <TextBlock Text="E-STOP:" Style="{StaticResource SmallTextStyle}" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="HdrEstopText" Text="—" Margin="5,0,18,0"
+                               FontFamily="Arial" FontSize="13" FontWeight="Bold"
+                               Foreground="{StaticResource TextGray}" VerticalAlignment="Center"/>
+
+                    <TextBlock Text="ATIŞ:" Style="{StaticResource SmallTextStyle}" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="HdrShotsText" Text="0" Margin="5,0,0,0"
+                               FontFamily="Arial" FontSize="13" FontWeight="Bold"
+                               Foreground="{StaticResource SuccessGreen}" VerticalAlignment="Center"/>
+                </StackPanel>
+
+                <StackPanel Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock x:Name="HdrFpsText" Text="FPS: yakalama — / işleme —"
+                               Style="{StaticResource SmallTextStyle}" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="HdrLatencyText" Text="   Gecikme: — ms"
+                               Style="{StaticResource SmallTextStyle}" VerticalAlignment="Center"/>
+                    <TextBlock Text="   Bağlantı:" Style="{StaticResource SmallTextStyle}" VerticalAlignment="Center"/>
+                    <Ellipse x:Name="ConnectionStatusEllipse" Width="10" Height="10"
+                             Fill="{StaticResource ErrorRed}" Margin="6,0,4,0" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="ConnectionStatusText_2" Text="Bekleniyor"
+                               Style="{StaticResource SmallTextStyle}"
+                               Foreground="{StaticResource ErrorRed}" VerticalAlignment="Center"/>
+                </StackPanel>
+            </Grid>
+
+            <!-- Emergency Stop Button. Latches: pressing it twice never
+                 releases it. Clearing requires the separate reset in the
+                 safety strip. -->
+            <Button Grid.Column="2"
+                    Name="EmergencyStopButton"
+                    Content="ACİL DURDURMA"
+                   Width="150" Height="44"
                    VerticalAlignment="Center"
-                   Margin="0,0,10,0"
+                   Margin="0,0,15,0"
                    Background="{StaticResource ErrorRed}"
                    Foreground="{StaticResource TextWhite}"
-                   FontFamily="Arial" FontSize="12" FontWeight="Bold"
+                   FontFamily="Arial" FontSize="13" FontWeight="Bold"
                    BorderThickness="0"
                    Click="EmergencyStopButton_Released"/>
         </Grid>
 
         <!-- Main Content Area -->
-        <Grid Margin="10,70,10,10">
+        <Grid Margin="10,66,10,10">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="800"/>
-                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="2*" MinWidth="720"/>
+                <ColumnDefinition Width="1.15*" MinWidth="540"/>
             </Grid.ColumnDefinitions>
 
-            <!-- Left Column will be in Part 2 -->
-            <!-- Left Column - Camera Panel and Logs -->
+            <!-- ══════════ LEFT COLUMN: video, manual control, logs ══════════ -->
             <Grid Grid.Column="0">
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="460"/>
-                    <RowDefinition Height="50"/>
-                    <RowDefinition Height="190"/>
+                    <RowDefinition Height="*" MinHeight="260"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="185"/>
                 </Grid.RowDefinitions>
 
                 <!-- Camera Feed Panel -->
-                <Border Grid.Row="0" Background="{StaticResource PanelGradient}" 
-            BorderBrush="{StaticResource PanelStroke}" BorderThickness="1" 
-            CornerRadius="6">
+                <Border Grid.Row="0" Background="{StaticResource PanelGradient}"
+                        BorderBrush="{StaticResource PanelStroke}" BorderThickness="1"
+                        CornerRadius="6">
                     <Grid>
-                        <!-- Camera Feed Background -->
-                        <Border Background="#15161A" Margin="15" CornerRadius="3">
+                        <Border Background="#15161A" Margin="10" CornerRadius="3">
                             <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="30"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+
                                 <!-- Camera Header -->
-                                <Border Height="30" VerticalAlignment="Top" Background="#1E1F23" 
-                            CornerRadius="3,3,0,0">
+                                <Border Grid.Row="0" Background="#1E1F23" CornerRadius="3,3,0,0">
                                     <Grid>
                                         <StackPanel Orientation="Horizontal"
                                                     HorizontalAlignment="Left"
@@ -188,83 +260,62 @@
                                         </StackPanel>
 
                                         <!-- Camera Controls -->
-                                        <StackPanel Orientation="Horizontal" 
-                                       HorizontalAlignment="Right" 
-                                       VerticalAlignment="Center" Margin="0,0,15,0">
+                                        <StackPanel Orientation="Horizontal"
+                                                    HorizontalAlignment="Right"
+                                                    VerticalAlignment="Center" Margin="0,0,15,0">
                                             <Button x:Name="ZoomToggleButton"
-                                                    Width="30" Height="30"
+                                                    Width="30" Height="26"
                                                     Background="#2A2B30"
                                                     BorderBrush="#2A2B30"
                                                     BorderThickness="2"
                                                     Margin="0,0,5,0"
+                                                    ToolTip="Dijital yakınlaştırma"
                                                     Click="ZoomToggleButton_Click">
                                                 <Path Data="M12,2A10,10 0 0,1 22,12A10,10 0 0,1 12,22A10,10 0 0,1 2,12A10,10 0 0,1 12,2M12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20A8,8 0 0,0 20,12A8,8 0 0,0 12,4M12,6A6,6 0 0,1 18,12A6,6 0 0,1 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6M12,8A4,4 0 0,0 8,12A4,4 0 0,0 12,16A4,4 0 0,0 16,12A4,4 0 0,0 12,8Z"
                                                       Fill="White"
                                                       Stretch="Uniform"
-                                                      Width="16" Height="16"/>
+                                                      Width="14" Height="14"/>
                                             </Button>
                                             <Button Content="Hata Grafiği"
                                                 Click="OpenErrorPlot_Click"
                                                 Background="{StaticResource ButtonGradient}"
                                                 Foreground="White" FontSize="12"
-                                                Height="28" Padding="10,0" BorderThickness="0"
-                                                VerticalAlignment="Center" Margin="20,0,0,0"/>
+                                                Height="24" Padding="10,0" BorderThickness="0"
+                                                VerticalAlignment="Center" Margin="12,0,0,0"/>
                                             <Button Content="V2 Panel"
                                                 Click="OpenV2Panel_Click"
                                                 Background="#2A5A2A"
-                                                Foreground="White" FontSize="12" FontWeight="Bold"
-                                                Height="28" Padding="10,0" BorderThickness="0"
+                                                Foreground="White" FontSize="12"
+                                                Height="24" Padding="10,0" BorderThickness="0"
+                                                ToolTip="Yedek kontrol paneli"
                                                 VerticalAlignment="Center" Margin="8,0,0,0"/>
-                                            <!--<Button Width="30" Height="30" Background="#2A2B30" 
-                                       BorderThickness="0" Content="+" 
-                                       Foreground="White" FontSize="18" FontWeight="Bold"/>
-                                            -->
                                         </StackPanel>
                                     </Grid>
                                 </Border>
 
-                                <!-- Camera Feed Content -->
-                                <Grid Margin="0,30,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="699*"/>
-                                        <ColumnDefinition Width="70*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <!--<Image x:Name="CameraImage"
+                                <!-- Camera Feed Content.
+                                     The GUI draws NO overlays. Boxes, labels,
+                                     the aircraft to balloon link line, the
+                                     boresight crosshair and the HUD are all
+                                     rendered by the backend into the frame.
+                                     The static dashed box and crosshair that
+                                     used to sit here were a second, fake
+                                     crosshair painted on top of the real one. -->
+                                <Grid Grid.Row="1">
+                                    <Image x:Name="cameraPreview"
                                            Stretch="Uniform"
+                                           StretchDirection="Both"
                                            HorizontalAlignment="Center"
-                                           VerticalAlignment="Center"/> -->
-                                    <Border Width="550" HorizontalAlignment="Left" Margin="109,-1,0,-1">
-                                        <Image x:Name="cameraPreview"
-                                               Stretch="Uniform"
-                                               HorizontalAlignment="Center"
-                                               VerticalAlignment="Center"/>
-                                    </Border>
-
-                                    <!-- Target Markers -->
-                                    <Canvas x:Name="TargetMarkers" IsHitTestVisible="False"
-                                            HorizontalAlignment="Left" Margin="384,199,0,199">
-                                        <Rectangle Width="100" Height="100" 
-                                               HorizontalAlignment="Center" VerticalAlignment="Center"
-                                               Margin="-50,-50,0,0"
-                                               Stroke="{StaticResource TargetRed}" StrokeThickness="2"
-                                               StrokeDashArray="5,5" Fill="Transparent"/>
-                                        <Canvas Width="14" Height="14"
-                                                HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                Margin="-5,-5,0,0">
-                                            <Rectangle Width="2" Height="14" Fill="{StaticResource TargetRed}"
-                                                       Canvas.Left="6" Canvas.Top="0"/>
-                                            <Rectangle Width="14" Height="2" Fill="{StaticResource TargetRed}"
-                                                       Canvas.Left="0" Canvas.Top="6"/>
-                                        </Canvas>
-                                    </Canvas>
+                                           VerticalAlignment="Center"
+                                           Margin="4"/>
 
                                     <!-- Range Indicator -->
                                     <Border x:Name="RangeIndicator"
-                                            Background="#80000000" CornerRadius="3" 
+                                            Background="#B0000000" CornerRadius="3"
                                             HorizontalAlignment="Left" VerticalAlignment="Bottom"
-                                            Margin="30,0,0,20" Padding="10,5">
+                                            Margin="14,0,0,14" Padding="10,5">
                                         <TextBlock x:Name="RangeTextBlock"
-                                                   Text="Menzil: --- m" 
+                                                   Text="Menzil: --- m"
                                                    Style="{StaticResource SubHeaderTextStyle}"
                                                    FontSize="16" Foreground="{StaticResource SuccessGreen}"/>
                                     </Border>
@@ -274,528 +325,416 @@
                     </Grid>
                 </Border>
 
-                <!-- Image Controls -->
-                <Border Grid.Row="1" Background="{StaticResource PanelGradient}" 
-            BorderBrush="{StaticResource PanelStroke}" BorderThickness="1" 
-            CornerRadius="6">
+                <!-- Image / perception info strip -->
+                <Border Grid.Row="1" Background="{StaticResource PanelGradient}"
+                        BorderBrush="{StaticResource PanelStroke}" BorderThickness="1"
+                        CornerRadius="6" Margin="0,6,0,0" Height="38">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="15,0">
-                        <!-- Radio Button Controls -->
-                        <StackPanel Orientation="Horizontal" Margin="0,0,20,0">
-                            <Ellipse Width="12" Height="12" Stroke="White" StrokeThickness="1" 
-                        Fill="Transparent"/>
-                            <TextBlock Text="Ham Görüntü" Style="{StaticResource NormalTextStyle}" 
-                          Margin="10,0,0,0" VerticalAlignment="Center"/>
-                        </StackPanel>
-
-                        <StackPanel Orientation="Horizontal" Margin="0,0,20,0">
-                            <Ellipse Width="12" Height="12" Fill="{StaticResource SuccessGreen}"/>
-                            <TextBlock Text="İşlenmiş Görüntü" Style="{StaticResource NormalTextStyle}" 
-                          Margin="10,0,0,0" VerticalAlignment="Center"/>
-                        </StackPanel>
-
-                        <!-- Checkbox Controls -->
-                        <!-- Hedef İşaretlerini Göster -->
-                        <CheckBox x:Name="TargetMarkersCheckbox"
-                                  Content="Hedef İşaretlerini Göster"
-                                  Foreground="White"
-                                  Style="{StaticResource NormalCheckBoxStyle}"
-                                  Margin="0,0,20,0"
-                                  Checked="TargetMarkersCheckbox_Checked"
-                                  Unchecked="TargetMarkersCheckbox_Unchecked"/>
-
-
-                        <!-- Menzil Göstergesini Göster -->
                         <CheckBox x:Name="MenzilCheckbox"
-                                  Content="Menzil Göstergesini Göster"
+                                  Content="Menzil Göstergesi"
                                   Foreground="White"
                                   Style="{StaticResource NormalCheckBoxStyle}"
+                                  VerticalAlignment="Center"
                                   Margin="0,0,20,0"
                                   IsChecked="True"
                                   Checked="MenzilCheckbox_Checked"
                                   Unchecked="MenzilCheckbox_Unchecked"/>
-            
-                        <!-- Yasak Bölgeleri Göster (if needed later) -->
-                        <!--
-                        <CheckBox x:Name="ForbiddenZonesCheckbox"
-                                  Content="Yasak Bölgeleri Göster"
-                                  Foreground="White"
-                                  Style="{StaticResource NormalCheckBoxStyle}"
-                                  Margin="0,0,20,0"/>
-                        -->
+                        <TextBlock x:Name="DetectorInfoText"
+                                   Text="Dedektör: —"
+                                   Style="{StaticResource SmallTextStyle}"
+                                   VerticalAlignment="Center"/>
                     </StackPanel>
                 </Border>
 
-                <!-- Bottom Row - Logs -->
-                <!-- The Operations panel used to occupy the right half of this
-                     row. It published /operation/create and /operation/activate,
-                     which no V2 node subscribes to, and its entries described
-                     friend/foe by balloon colour , the model the sartname
-                     contradicts. Removed; logs now take the full width. -->
-                <Grid Grid.Row="2">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-
-                    <!-- Logs Section -->
-                    <Border Grid.Column="0" Background="#2D2F33"
-                            BorderBrush="{StaticResource PanelStroke}" BorderThickness="1"
-                            CornerRadius="4">
-                        <Grid>
-                            <TextBlock Text="Kayıtlar ve Uyarılar"
-                                       Style="{StaticResource SubHeaderTextStyle}"
-                                       Margin="15,25,0,0" VerticalAlignment="Top"/>
-
-                            <!-- Log Content -->
-                            <Border Background="#1A1B1F" BorderBrush="#333333" BorderThickness="1"
-                                    CornerRadius="3" Margin="15,50,15,15">
-                                <ScrollViewer x:Name="LogScrollViewer"
-                                              VerticalScrollBarVisibility="Auto">
-                                    <StackPanel x:Name="LogStackPanel" Margin="10"/>
-                                </ScrollViewer>
-                            </Border>
-                        </Grid>
-                    </Border>
-                </Grid>
-            </Grid>
-            <!-- Right Column will be in Part 3 -->
-            <!-- Right Column - Controls and Status -->
-            <Grid Grid.Column="1" Margin="10,0,0,0">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="355"/>
-                    <RowDefinition Height="100"/>
-                    <RowDefinition Height="*"/>
-                </Grid.RowDefinitions>
-
-                <!-- Control Panel -->
-                <Border Grid.Row="0" Background="#2D2F33" 
-            BorderBrush="{StaticResource PanelStroke}" BorderThickness="1" 
-            CornerRadius="4" Margin="0,0,0,95" Grid.RowSpan="2">
-                    <Grid>
+                <!-- Manual control: mode, jog pad, and the separated fire block -->
+                <Border Grid.Row="2" Background="#2D2F33"
+                        BorderBrush="{StaticResource PanelStroke}" BorderThickness="1"
+                        CornerRadius="4" Margin="0,6,0,0">
+                    <Grid Margin="15,10,15,10">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
 
-                        <!-- Left Side - System Controls -->
-                        <!-- Removed from here: the "Sistem: ACIK" label, which
-                             was hardcoded and reported ACIK whether the system
-                             was running or not; the "Kalibrasyonu Baslat"
-                             button, which had no Click handler and never did
-                             anything; and a second, unnamed Hareket Hizi
-                             slider with no handler, duplicating the one in the
-                             right column. -->
-                        <StackPanel Grid.Column="0" Margin="15,15,15,15">
-                            <TextBlock Text="Sistem Kontrolleri"
-                                       Style="{StaticResource SubHeaderTextStyle}" Margin="0,0,0,15"/>
-
-                            <!-- Operation Mode -->
-                            <TextBlock Text="Çalışma Modu:" Style="{StaticResource NormalTextStyle}"
-                                       Margin="0,0,0,10"/>
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                <RadioButton x:Name="ManualRadioButton" Style="{StaticResource NormalRadioButtonStyle}"
-                                             Content="Manuel" GroupName="ModeGroup" Tag="manual"
-                                             IsChecked="True" Checked="ModeRadio_Checked"/>
-                                <RadioButton x:Name="SemiAutoRadioButton" Style="{StaticResource NormalRadioButtonStyle}"
-                                             Content="Yarı-Otomatik" GroupName="ModeGroup" Tag="semi_auto"
-                                             Margin="20,0,0,0" Checked="ModeRadio_Checked"/>
-                                <RadioButton x:Name="FullAutoRadioButton" Style="{StaticResource NormalRadioButtonStyle}"
-                                             Content="Tam Otomatik" GroupName="ModeGroup" Tag="full_auto"
-                                             Margin="20,0,0,0" Checked="ModeRadio_Checked"/>
-                            </StackPanel>
+                        <!-- Mode -->
+                        <StackPanel Grid.Column="0" Width="215" Margin="0,0,15,0">
+                            <TextBlock Text="Çalışma Modu"
+                                       Style="{StaticResource SubHeaderTextStyle}" FontSize="14"
+                                       Margin="0,0,0,8"/>
+                            <RadioButton x:Name="ManualRadioButton" Style="{StaticResource NormalRadioButtonStyle}"
+                                         Content="Manuel" GroupName="ModeGroup" Tag="manual"
+                                         IsChecked="True" Margin="0,0,0,4" Checked="ModeRadio_Checked"/>
+                            <RadioButton x:Name="SemiAutoRadioButton" Style="{StaticResource NormalRadioButtonStyle}"
+                                         Content="Yarı-Otomatik" GroupName="ModeGroup" Tag="semi_auto"
+                                         Margin="0,0,0,4" Checked="ModeRadio_Checked"/>
+                            <RadioButton x:Name="FullAutoRadioButton" Style="{StaticResource NormalRadioButtonStyle}"
+                                         Content="Tam Otomatik" GroupName="ModeGroup" Tag="full_auto"
+                                         Margin="0,0,0,4" Checked="ModeRadio_Checked"/>
                             <TextBlock x:Name="ModeStatusText" Text="Gönderilen mod: —"
-                                       Style="{StaticResource SmallTextStyle}" Margin="0,0,0,12"/>
+                                       Style="{StaticResource SmallTextStyle}" Margin="0,4,0,0"
+                                       TextWrapping="Wrap"/>
+                        </StackPanel>
 
-                            <!-- Manual Controls: arrows only. The fire button used
-                                 to sit in the middle of this pad, one slip away
-                                 from every jog click. It now lives in its own
-                                 block at the bottom. -->
-                            <TextBlock Text="Manuel Kontroller"
-                                       Style="{StaticResource SubHeaderTextStyle}" Margin="0,0,0,5"/>
-                            <Grid Width="280" Height="130" HorizontalAlignment="Left">
-                                <!-- Up Button -->
-                                <Button x:Name="UpButton" Content="▲" Width="40" Height="40"
+                        <!-- Jog pad. Arrows only. -->
+                        <StackPanel Grid.Column="1" Margin="0,0,20,0">
+                            <TextBlock Text="Manuel Kontrol"
+                                       Style="{StaticResource SubHeaderTextStyle}" FontSize="14"
+                                       Margin="0,0,0,6"/>
+                            <Grid Width="185" Height="120" HorizontalAlignment="Left">
+                                <Button x:Name="UpButton" Content="▲" Width="40" Height="38"
                                     Background="#333333" Foreground="White"
-                                    FontSize="16" BorderThickness="0"
+                                    FontSize="15" BorderThickness="0"
                                     PreviewMouseLeftButtonDown="UpButton_Down"
                                     PreviewMouseLeftButtonUp="StopElevation"
                                     MouseLeave="StopElevation"
                                     HorizontalAlignment="Left" VerticalAlignment="Top"
-                                    Margin="70,0,0,0"/>
+                                    Margin="52,0,0,0"/>
 
-                                <!-- Left Button -->
-                                <Button x:Name="LeftButton" Content="◄" Width="40" Height="40"
+                                <Button x:Name="LeftButton" Content="◄" Width="40" Height="38"
                                         Background="#333333" Foreground="White"
-                                        FontSize="16" BorderThickness="0"
+                                        FontSize="15" BorderThickness="0"
                                         PreviewMouseLeftButtonDown="LeftButton_Down"
                                         PreviewMouseLeftButtonUp="StopRotation"
                                         MouseLeave="StopRotation"
                                         HorizontalAlignment="Left" VerticalAlignment="Center"
                                         Margin="0,0,0,0"/>
 
-                                <!-- Keyboard hint, filling the space the fire
-                                     button used to occupy -->
                                 <TextBlock Text="W&#10;A S D"
                                            Foreground="#666666"
                                            FontFamily="Arial" FontSize="10"
                                            TextAlignment="Center" LineHeight="13"
                                            Width="40"
                                            HorizontalAlignment="Left" VerticalAlignment="Center"
-                                           Margin="70,0,0,0"/>
+                                           Margin="52,0,0,0"/>
 
-                                <!-- Right Button -->
-                                <Button x:Name="RightButton" Content="►" Width="40" Height="40"
+                                <Button x:Name="RightButton" Content="►" Width="40" Height="38"
                                         Background="#333333" Foreground="White"
-                                        FontSize="16" BorderThickness="0"
+                                        FontSize="15" BorderThickness="0"
                                         PreviewMouseLeftButtonDown="RightButton_Down"
                                         PreviewMouseLeftButtonUp="StopRotation"
                                         MouseLeave="StopRotation"
                                         HorizontalAlignment="Left" VerticalAlignment="Center"
-                                        Margin="140,0,0,0"/>
+                                        Margin="104,0,0,0"/>
 
-                                <!-- Down Button -->
-                                <Button x:Name="DownButton" Content="▼" Width="40" Height="40"
+                                <Button x:Name="DownButton" Content="▼" Width="40" Height="38"
                                         Background="#333333" Foreground="White"
-                                        FontSize="16" BorderThickness="0"
+                                        FontSize="15" BorderThickness="0"
                                         PreviewMouseLeftButtonDown="DownButton_Down"
                                         PreviewMouseLeftButtonUp="StopElevation"
                                         MouseLeave="StopElevation"
                                         HorizontalAlignment="Left" VerticalAlignment="Bottom"
-                                        Margin="70,0,0,0"/>
-                            </Grid>
-
-                            <!-- Separated danger block. Distance from the jog
-                                 controls is the point of this layout. -->
-                            <Rectangle Height="1" Fill="#5A2A2A" Margin="0,14,0,0"/>
-                            <TextBlock Text="TEHLİKELİ İŞLEMLER"
-                                       Foreground="#C86464"
-                                       FontFamily="Arial" FontSize="10" FontWeight="Bold"
-                                       Margin="0,8,0,6"/>
-                            <Button x:Name="FireButton" Content="ATEŞ"
-                                    Width="150" Height="40"
-                                    HorizontalAlignment="Left"
-                                    Background="#7A1F1F" Foreground="White"
-                                    BorderBrush="{StaticResource ErrorRed}" BorderThickness="2"
-                                    FontFamily="Arial" FontSize="15" FontWeight="Bold"
-                                    Click="FireButton_Click"/>
-                            <TextBlock Text="Manuel doğrudan atış. Firmware ARMED değilse reddedilir."
-                                       Style="{StaticResource SmallTextStyle}"
-                                       TextWrapping="Wrap" Margin="0,5,0,0"/>
-                        </StackPanel>
-
-                        <!-- Right Side - Turret Settings -->
-                        <!-- Removed from here: Algilanma Sekli radios, Hedef
-                             Turu, Renk, and the Dost/Dusman colour pair. None
-                             had a V2 subscriber, and the friend/enemy colour
-                             pair encoded a friend/foe rule the sartname
-                             contradicts. Every balloon in this competition is
-                             red, so balloon colour carries no allegiance
-                             information at all. The Algilama Hassasiyeti
-                             slider also went; it published to
-                             /processing/sensitivity, which no node reads. A
-                             real confidence slider on /perception/config
-                             replaces it in the tuning step. -->
-                        <StackPanel Grid.Column="1" Margin="15,15,15,15">
-                            <TextBlock Text="Taret Ayarları"
-                                       Style="{StaticResource SubHeaderTextStyle}"
-                                       Margin="0,0,0,15"/>
-
-                            <!-- Movement Speed -->
-                            <TextBlock Text="Hareket Hızı:" Style="{StaticResource NormalTextStyle}" Margin="0,0,0,10"/>
-                            <Grid Margin="0,0,0,20">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-
-                                <TextBlock Grid.Column="0" Text="Yavaş" Style="{StaticResource SmallTextStyle}" VerticalAlignment="Center"/>
-                                <Slider x:Name="MovementSpeedSlider" Grid.Column="1"
-                                    Minimum="0" Maximum="5" Value="2.5"
-                                    Margin="10,0,10,0" VerticalAlignment="Center"
-                                    ValueChanged="MovementSpeedSlider_ValueChanged"/>
-                                <TextBlock Grid.Column="2" Text="Hızlı" Style="{StaticResource SmallTextStyle}" VerticalAlignment="Center"/>
+                                        Margin="52,0,0,0"/>
                             </Grid>
                         </StackPanel>
-                    </Grid>
-                </Border>
 
-                <!-- Status Panel -->
-                <Border Grid.Row="1" Background="#2D2F33" 
-            BorderBrush="{StaticResource PanelStroke}" BorderThickness="1" 
-            CornerRadius="4" Margin="0,5,0,10">
-                    <Grid>
-                        <TextBlock Text="Sistem Durumu" 
-                      Style="{StaticResource SubHeaderTextStyle}" 
-                      Margin="15,2,0,0" VerticalAlignment="Top"/>
-
-                        <StackPanel Orientation="Horizontal" Margin="15,0,15,15" 
-                       VerticalAlignment="Bottom">
-                            <!-- System Status -->
-                            <StackPanel Margin="0,0,15,0">
-                                <TextBlock Text="Sistem Durumu" Style="{StaticResource SmallTextStyle}" 
-                              Margin="0,0,0,5"/>
-                                <Border Background="#333333" CornerRadius="3" Width="100" Height="30">
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" 
-                                   HorizontalAlignment="Center">
-                                        <Ellipse x:Name="SystemStatusIndicator" Width="12" Height="12" Fill="{StaticResource SuccessGreen}"/>
-                                        <TextBlock x:Name="SystemStatusText" Text="Aktif" Style="{StaticResource NormalTextStyle}" 
-                                      Margin="10,0,0,0"/>
-                                    </StackPanel>
-                                </Border>
-                            </StackPanel>
-
-                            <!-- Motor Status -->
-                            <StackPanel Margin="0,0,15,0">
-                                <TextBlock Text="Motor Durumu" Style="{StaticResource SmallTextStyle}" 
-                              Margin="0,0,0,5"/>
-                                <Border Background="#333333" CornerRadius="3" Width="100" Height="30">
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" 
-                                   HorizontalAlignment="Center">
-                                        <Ellipse x:Name="MotorStatusIndicator" Width="12" Height="12" Fill="{StaticResource SuccessGreen}"/>
-                                        <TextBlock x:Name="MotorStatusText" Text="Çalışıyor" Style="{StaticResource NormalTextStyle}" 
-                                      Margin="10,0,0,0"/>
-                                    </StackPanel>
-                                </Border>
-                            </StackPanel>
-
-                            <!-- Connection Status -->
+                        <!-- Separated danger block. Distance from the jog pad is
+                             the entire point of this layout. -->
+                        <Border Grid.Column="2" BorderBrush="#5A2A2A" BorderThickness="1,0,0,0"
+                                Padding="18,0,0,0">
                             <StackPanel>
-                                <TextBlock Text="Bağlantı Durumu" Style="{StaticResource SmallTextStyle}" 
-                              Margin="0,0,0,5"/>
-                                <Border Background="#333333" CornerRadius="3" Width="210" Height="30">
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" 
-                                   HorizontalAlignment="Center">
-                                        <Ellipse x:Name="ConnectionStatusIndicator" Width="12" Height="12" Fill="{StaticResource SuccessGreen}"/>
-                                        <TextBlock x:Name="ConnectionStatusText" Text="Bağlı" Style="{StaticResource NormalTextStyle}" 
-                                      Margin="10,0,0,0"/>
-                                    </StackPanel>
-                                </Border>
+                                <TextBlock Text="TEHLİKELİ İŞLEMLER"
+                                           Foreground="#C86464"
+                                           FontFamily="Arial" FontSize="11" FontWeight="Bold"
+                                           Margin="0,0,0,8"/>
+                                <Button x:Name="FireButton" Content="ATEŞ"
+                                        Width="150" Height="42"
+                                        HorizontalAlignment="Left"
+                                        Background="#7A1F1F" Foreground="White"
+                                        BorderBrush="{StaticResource ErrorRed}" BorderThickness="2"
+                                        FontFamily="Arial" FontSize="15" FontWeight="Bold"
+                                        Click="FireButton_Click"/>
+                                <TextBlock Text="Manuel doğrudan atış (/fire/command). Firmware ARMED değilse reddedilir."
+                                           Style="{StaticResource SmallTextStyle}"
+                                           TextWrapping="Wrap" MaxWidth="230"
+                                           HorizontalAlignment="Left"
+                                           Margin="0,6,0,0"/>
                             </StackPanel>
-                        </StackPanel>
+                        </Border>
                     </Grid>
                 </Border>
 
-                <!-- Part 4: Radar Display with Forbidden Zones -->
-                <!-- Forbidden Zone Visual Legend -->
-                <Border Grid.Row="1" Background="#2D2F33" 
-                        BorderBrush="{StaticResource PanelStroke}" BorderThickness="1" 
-                        CornerRadius="4" Margin="0,89,0,0" Grid.RowSpan="2">
+                <!-- Logs -->
+                <Border Grid.Row="3" Background="#2D2F33"
+                        BorderBrush="{StaticResource PanelStroke}" BorderThickness="1"
+                        CornerRadius="4" Margin="0,6,0,0">
                     <Grid>
-                        <TextBlock Text="Yasak Bölge Açıklaması" 
-                                  Style="{StaticResource SubHeaderTextStyle}" 
-                                  Margin="15,0,0,240
-                                   " VerticalAlignment="Bottom"/>
-
-                        <!-- Settings Button -->
-                        <Button x:Name="ZoneSettingsButton"
-                                Width="30" Height="30"
-                                Background="#2A2B30"
-                                BorderThickness="0"
-                                Margin="0,10,10,0"
-                                HorizontalAlignment="Right"
-                                VerticalAlignment="Top"
-                                Click="ZoneSettingsButton_Click">
-                            <Path Data="M12,17.27L18.18,21L16.54,13.97
-                                        L22,9.24L14.81,8.63L12,2L9.19,8.63
-                                        L2,9.24L7.45,13.97L5.82,21L12,17.27Z"
-                                  Fill="White" Stretch="Uniform"/>
-                        </Button>
-
-                        <!-- Grid for Toggling Panels -->
-                        <Grid Margin="0,0,0,0">
-                            <!-- Radar Canvas Panel -->
-                            <Border x:Name="ForbiddenZonePanel" Visibility="Visible">
-                                <!-- Keep your Canvas as it is inside here -->
-                                <Canvas Background="#2D2F33" Margin="50,43,51,18">
-                                    <!-- Radar Display Background -->
-                                    <Rectangle Width="440" Height="224" Canvas.Left="10" Canvas.Top="8" 
-                                       Fill="#1E1F23" Stroke="#464950" StrokeThickness="1"/>
-
-                                    <!-- Range Circle (Yellow dashed) -->
-                                    <Ellipse Width="194" Height="194" Canvas.Left="133" Canvas.Top="23"
-                                     Stroke="#FFFF00" StrokeThickness="1" Fill="Transparent"
-                                     StrokeDashArray="3,3"/>
-
-                                    <!-- Forbidden Zones -->
-                                    <!-- Fire Restriction Zone (Red) -->
-                                    <Path x:Name="FireRestrictionPath" Fill="#FF0000" Opacity="0.3" Canvas.Left="230" Canvas.Top="120">
-                                        <Path.Data>
-                                            <PathGeometry>
-                                                <PathFigure StartPoint="0,0">
-                                                    <LineSegment Point="130,-78"/>
-                                                    <ArcSegment Point="130,78" Size="123,123" 
-                                                                 SweepDirection="Clockwise" IsLargeArc="False"/>
-                                                    <LineSegment Point="0,0"/>
-                                                </PathFigure>
-                                            </PathGeometry>
-                                        </Path.Data>
-                                    </Path>
-
-                                    <!-- Movement Restriction Zone (Blue) -->
-                                    <Path x:Name="MovementRestrictionPath" Fill="#0000FF" Opacity="0.3" Canvas.Left="230" Canvas.Top="120">
-                                        <Path.Data>
-                                            <PathGeometry>
-                                                <PathFigure StartPoint="0,0">
-                                                    <LineSegment Point="-130,-78"/>
-                                                    <ArcSegment Point="-130,78" Size="123,123" 
-                                                                   SweepDirection="CounterClockwise" IsLargeArc="False"/>
-                                                    <LineSegment Point="0,0"/>
-                                                </PathFigure>
-                                            </PathGeometry>
-                                        </Path.Data>
-                                    </Path>
-
-                                    <!-- Base Degree Indicator Circle -->
-                                    <Ellipse Width="220" Height="220" Canvas.Left="120" Canvas.Top="10"
-                                     Stroke="#555555" StrokeThickness="1" Fill="Transparent"/>
-
-
-                                    <!-- Green Gun indicator Line Group -->
-                                    <Canvas x:Name="GunGroup" Canvas.Left="230" Canvas.Top="120">
-                                        <Line x:Name="GunDirectionLine"
-                                      X1="0" Y1="0" X2="0" Y2="-100"
-                                      Stroke="#00FF00" StrokeThickness="2"
-                                      RenderTransformOrigin="0.5,1">
-                                            <Line.RenderTransform>
-                                                <RotateTransform x:Name="GunDirectionRotate" Angle="0"/>
-                                            </Line.RenderTransform>
-                                        </Line>
-
-                                        <!-- Angle Text attached to the tip -->
-                                        <TextBlock x:Name="GunAngleText"
-                                           Text="0°"
-                                           Foreground="#00FF00"
-                                           FontSize="10" FontWeight="Bold"
-                                           FontFamily="Arial"/>
-                                    </Canvas>
-
-
-
-
-                                    <!-- Degree Marks and Labels -->
-                                    <!-- 0° (North) -->
-                                    <Line X1="230" Y1="10" X2="230" Y2="3" Stroke="#555555" StrokeThickness="1"/>
-                                    <TextBlock Text="0°" Canvas.Left="225" Canvas.Top="-5" 
-                                       Foreground="#AAAAAA" FontSize="9" FontFamily="Arial"/>
-
-                                    <!-- 90° (East) -->
-                                    <Line X1="340" Y1="120" X2="347" Y2="120" Stroke="#555555" StrokeThickness="1"/>
-                                    <TextBlock Text="90°" Canvas.Left="353" Canvas.Top="115" 
-                                       Foreground="#AAAAAA" FontSize="9" FontFamily="Arial"/>
-
-                                    <!-- 180° (South) -->
-                                    <Line X1="230" Y1="230" X2="230" Y2="237" Stroke="#555555" StrokeThickness="1"/>
-                                    <TextBlock Text="180°" Canvas.Left="220" Canvas.Top="242" 
-                                       Foreground="#AAAAAA" FontSize="9" FontFamily="Arial"/>
-
-                                    <!-- 270° (West) -->
-                                    <Line X1="120" Y1="120" X2="113" Y2="120" Stroke="#555555" StrokeThickness="1"/>
-                                    <TextBlock Text="270°" Canvas.Left="90" Canvas.Top="115" 
-                                       Foreground="#AAAAAA" FontSize="9" FontFamily="Arial"/>
-
-                                    <!-- Gun Elevation Indicator (Vertical Panel) -->
-                                    <Rectangle Width="40" Height="156" Canvas.Left="12" Canvas.Top="42"
-                                       Fill="#222222" Opacity="0.7" RadiusX="3" RadiusY="3"/>
-
-                                    <!-- Elevation Reference Lines -->
-                                    <!-- 0° Line -->
-                                    <Line X1="12" Y1="120" X2="52" Y2="120" Stroke="#444444" StrokeThickness="1"/>
-                                    <TextBlock Text="0°" Canvas.Left="5" Canvas.Top="115" 
-                                       Foreground="#AAAAAA" FontSize="9" FontFamily="Arial"/>
-
-                                    <!-- 45° Line -->
-                                    <Line X1="12" Y1="81" X2="52" Y2="81" Stroke="#444444" StrokeThickness="1"/>
-                                    <TextBlock Text="45°" Canvas.Left="0" Canvas.Top="76" 
-                                       Foreground="#AAAAAA" FontSize="9" FontFamily="Arial"/>
-
-                                    <!-- 90° Line -->
-                                    <Line X1="12" Y1="42" X2="52" Y2="42" Stroke="#444444" StrokeThickness="1"/>
-                                    <TextBlock Text="90°" Canvas.Left="0" Canvas.Top="37" 
-                                       Foreground="#AAAAAA" FontSize="9" FontFamily="Arial"/>
-
-                                    <!-- -45° Line -->
-                                    <Line X1="12" Y1="159" X2="52" Y2="159" Stroke="#444444" StrokeThickness="1"/>
-                                    <TextBlock Text="-45°" Canvas.Left="-5" Canvas.Top="154" 
-                                       Foreground="#AAAAAA" FontSize="9" FontFamily="Arial"/>
-
-                                    <!-- -90° Line -->
-                                    <Line X1="12" Y1="198" X2="52" Y2="198" Stroke="#444444" StrokeThickness="1"/>
-                                    <TextBlock Text="-90°" Canvas.Left="-5" Canvas.Top="193" 
-                                       Foreground="#AAAAAA" FontSize="9" FontFamily="Arial"/>
-
-                                    <!-- Gun Elevation Indicator Arrow -->
-                                    <Polygon x:Name="ElevationArrow"
-                                     Points="52,94 64,99 64,89"
-                                     Fill="#00FFFF" Canvas.Left="0" Canvas.Top="0"/>
-
-                                    <TextBlock x:Name="ElevationAngleText"
-                                       Text="30°" Canvas.Left="68" Canvas.Top="89"
-                                       Foreground="#00FFFF" FontSize="9" FontWeight="Bold" FontFamily="Arial"/>
-
-                                    <!-- Zone Legend (Bottom Left) -->
-                                    <Rectangle Width="125" Height="32" Canvas.Left="10" Canvas.Top="200"
-                                       Fill="Black" Opacity="0.5" RadiusX="2" RadiusY="2"/>
-
-                                    <!-- Fire Restriction Zone Legend -->
-                                    <Rectangle Width="8" Height="6" Canvas.Left="16" Canvas.Top="206"
-                                       Fill="#FF0000" Opacity="0.5"/>
-                                    <TextBlock Text="Ateş Kısıtlama Bölgesi" Canvas.Left="30" Canvas.Top="204" 
-                                           Foreground="White" FontSize="10" FontFamily="Arial"/>
-
-                                    <!-- Movement Restriction Zone Legend -->
-                                    <Rectangle Width="8" Height="6" Canvas.Left="16" Canvas.Top="218"
-                                       Fill="#0000FF" Opacity="0.5"/>
-                                    <TextBlock Text="Hareket Kısıtlama Bölgesi" Canvas.Left="30" Canvas.Top="216" 
-                                       Foreground="White" FontSize="10" FontFamily="Arial"/>
-                                </Canvas>
-                            </Border>
-
-                            <!-- Hidden Forbidden Zone Settings Panel -->
-                            <StackPanel x:Name="ForbiddenZoneSettingsPanel" Visibility="Collapsed"
-                                      Background="#1A1B1F" Margin="10">
-
-                                <!-- The backend has no forbidden zone enforcement
-                                     yet (open item V8). The GUI defines the zones
-                                     and publishes them so the wire format is
-                                     settled, but nothing acts on them. Saying so
-                                     on screen is the whole point of this label. -->
-                                <Border Background="#3A2A15" BorderBrush="{StaticResource WarningYellow}"
-                                        BorderThickness="1" CornerRadius="3"
-                                        Padding="8,5" Margin="0,0,0,10">
-                                    <TextBlock Text="⚠ BÖLGELER UYGULANMIYOR — arka uç desteği henüz yok. Bu ayarlar yalnızca ekranda çizilir; taret bölgelere girmekten veya içlerinde ateş etmekten alıkonmaz."
-                                               Foreground="{StaticResource WarningYellow}"
-                                               FontFamily="Arial" FontSize="11"
-                                               TextWrapping="Wrap"/>
-                                </Border>
-
-                                <TextBlock Text="Ateş Kısıtlama Bölgesi (kirmizi):"
-                                           Foreground="White" Margin="0,0,0,5"/>
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                                    <TextBox x:Name="FireStartAngleTextBox" Width="50" Margin="0,0,5,0"/>
-                                    <TextBlock Text="° - " Foreground="White" VerticalAlignment="Center"/>
-                                    <TextBox x:Name="FireEndAngleTextBox" Width="50" Margin="5,0,0,0"/>
-                                </StackPanel>
-
-                                <TextBlock Text="Hareket Kısıtlama Bölgesi (Mavi):"
-                                          Foreground="White" Margin="0,10,0,5"/>
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                                    <TextBox x:Name="MoveStartAngleTextBox" Width="50" Margin="0,0,5,0"/>
-                                    <TextBlock Text="° - " Foreground="White" VerticalAlignment="Center"/>
-                                    <TextBox x:Name="MoveEndAngleTextBox" Width="50" Margin="5,0,0,0"/>
-                                </StackPanel>
-
-                                <Button Content="Uygula"
-                                        Background="{StaticResource ButtonGradient}"
-                                        Foreground="White"
-                                        Click="ApplyForbiddenZoneSettings_Click"/>
-                            </StackPanel>
-                        </Grid>
-
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock Grid.Row="0" Text="Kayıtlar ve Uyarılar"
+                                   Style="{StaticResource SubHeaderTextStyle}" FontSize="14"
+                                   Margin="15,8,0,6"/>
+                        <Border Grid.Row="1" Background="#1A1B1F" BorderBrush="#333333" BorderThickness="1"
+                                CornerRadius="3" Margin="12,0,12,12">
+                            <ScrollViewer x:Name="LogScrollViewer"
+                                          VerticalScrollBarVisibility="Auto">
+                                <StackPanel x:Name="LogStackPanel" Margin="8"/>
+                            </ScrollViewer>
+                        </Border>
                     </Grid>
                 </Border>
             </Grid>
+
+            <!-- ══════════ RIGHT COLUMN: safety, targets, interlocks, tabs ══════════ -->
+            <Grid Grid.Column="1" Margin="8,0,0,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="1.1*" MinHeight="140"/>
+                    <RowDefinition Height="1*" MinHeight="150"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <!-- Safety strip. Built in C# so the ARMED banner, the button
+                     states and the fire confirm enable rule all live next to
+                     the telemetry that drives them. -->
+                <Border Grid.Row="0" Background="#2D2F33"
+                        BorderBrush="{StaticResource PanelStroke}" BorderThickness="1"
+                        CornerRadius="4">
+                    <Grid x:Name="SafetyHost" Margin="12,10,12,10"/>
+                </Border>
+
+                <!-- Target list -->
+                <Border Grid.Row="1" Background="#2D2F33"
+                        BorderBrush="{StaticResource PanelStroke}" BorderThickness="1"
+                        CornerRadius="4" Margin="0,6,0,0">
+                    <Grid x:Name="TargetsHost" Margin="12,8,12,10"/>
+                </Border>
+
+                <!-- Fire interlocks -->
+                <Border Grid.Row="2" Background="#2D2F33"
+                        BorderBrush="{StaticResource PanelStroke}" BorderThickness="1"
+                        CornerRadius="4" Margin="0,6,0,0">
+                    <Grid x:Name="InterlocksHost" Margin="12,8,12,10"/>
+                </Border>
+
+                <!-- Tabs: consulted occasionally, not monitored continuously -->
+                <TabControl x:Name="V2Tabs" Grid.Row="3" Height="300" Margin="0,6,0,0"
+                            Background="#1A1B1F"
+                            BorderBrush="{StaticResource PanelStroke}" BorderThickness="1"
+                            ItemContainerStyle="{StaticResource DarkTabItemStyle}">
+
+                    <TabItem Header="Telemetri">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="10">
+                            <Grid x:Name="TelemetryHost"/>
+                        </ScrollViewer>
+                    </TabItem>
+
+                    <TabItem Header="Radar">
+                        <Grid>
+                            <Button x:Name="ZoneSettingsButton"
+                                    Width="26" Height="26"
+                                    Background="#2A2B30"
+                                    BorderThickness="0"
+                                    Margin="0,4,6,0"
+                                    Panel.ZIndex="10"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Top"
+                                    ToolTip="Yasak bölge ayarları"
+                                    Click="ZoneSettingsButton_Click">
+                                <Path Data="M12,17.27L18.18,21L16.54,13.97 L22,9.24L14.81,8.63L12,2L9.19,8.63 L2,9.24L7.45,13.97L5.82,21L12,17.27Z"
+                                      Fill="White" Stretch="Uniform" Width="14" Height="14"/>
+                            </Button>
+
+                            <!-- Radar Canvas Panel. GunDirectionLine and
+                                 ElevationArrow are driven by real telemetry on
+                                 /gun/current_direction and /gun/elevation_angle. -->
+                            <Border x:Name="ForbiddenZonePanel" Visibility="Visible">
+                                <Viewbox Stretch="Uniform" Margin="6">
+                                    <Canvas Background="Transparent" Width="470" Height="250">
+                                        <Rectangle Width="440" Height="224" Canvas.Left="10" Canvas.Top="8"
+                                           Fill="#1E1F23" Stroke="#464950" StrokeThickness="1"/>
+
+                                        <Ellipse Width="194" Height="194" Canvas.Left="133" Canvas.Top="23"
+                                         Stroke="#FFFF00" StrokeThickness="1" Fill="Transparent"
+                                         StrokeDashArray="3,3"/>
+
+                                        <Path x:Name="FireRestrictionPath" Fill="#FF0000" Opacity="0.3" Canvas.Left="230" Canvas.Top="120">
+                                            <Path.Data>
+                                                <PathGeometry>
+                                                    <PathFigure StartPoint="0,0">
+                                                        <LineSegment Point="130,-78"/>
+                                                        <ArcSegment Point="130,78" Size="123,123"
+                                                                     SweepDirection="Clockwise" IsLargeArc="False"/>
+                                                        <LineSegment Point="0,0"/>
+                                                    </PathFigure>
+                                                </PathGeometry>
+                                            </Path.Data>
+                                        </Path>
+
+                                        <Path x:Name="MovementRestrictionPath" Fill="#0000FF" Opacity="0.3" Canvas.Left="230" Canvas.Top="120">
+                                            <Path.Data>
+                                                <PathGeometry>
+                                                    <PathFigure StartPoint="0,0">
+                                                        <LineSegment Point="-130,-78"/>
+                                                        <ArcSegment Point="-130,78" Size="123,123"
+                                                                       SweepDirection="CounterClockwise" IsLargeArc="False"/>
+                                                        <LineSegment Point="0,0"/>
+                                                    </PathFigure>
+                                                </PathGeometry>
+                                            </Path.Data>
+                                        </Path>
+
+                                        <Ellipse Width="220" Height="220" Canvas.Left="120" Canvas.Top="10"
+                                         Stroke="#555555" StrokeThickness="1" Fill="Transparent"/>
+
+                                        <Canvas x:Name="GunGroup" Canvas.Left="230" Canvas.Top="120">
+                                            <Line x:Name="GunDirectionLine"
+                                          X1="0" Y1="0" X2="0" Y2="-100"
+                                          Stroke="#00FF00" StrokeThickness="2"
+                                          RenderTransformOrigin="0.5,1">
+                                                <Line.RenderTransform>
+                                                    <RotateTransform x:Name="GunDirectionRotate" Angle="0"/>
+                                                </Line.RenderTransform>
+                                            </Line>
+
+                                            <TextBlock x:Name="GunAngleText"
+                                               Text="0°"
+                                               Foreground="#00FF00"
+                                               FontSize="10" FontWeight="Bold"
+                                               FontFamily="Arial"/>
+                                        </Canvas>
+
+                                        <Line X1="230" Y1="10" X2="230" Y2="3" Stroke="#555555" StrokeThickness="1"/>
+                                        <TextBlock Text="0°" Canvas.Left="225" Canvas.Top="-5"
+                                           Foreground="#AAAAAA" FontSize="9" FontFamily="Arial"/>
+
+                                        <Line X1="340" Y1="120" X2="347" Y2="120" Stroke="#555555" StrokeThickness="1"/>
+                                        <TextBlock Text="90°" Canvas.Left="353" Canvas.Top="115"
+                                           Foreground="#AAAAAA" FontSize="9" FontFamily="Arial"/>
+
+                                        <Line X1="230" Y1="230" X2="230" Y2="237" Stroke="#555555" StrokeThickness="1"/>
+                                        <TextBlock Text="180°" Canvas.Left="220" Canvas.Top="238"
+                                           Foreground="#AAAAAA" FontSize="9" FontFamily="Arial"/>
+
+                                        <Line X1="120" Y1="120" X2="113" Y2="120" Stroke="#555555" StrokeThickness="1"/>
+                                        <TextBlock Text="270°" Canvas.Left="90" Canvas.Top="115"
+                                           Foreground="#AAAAAA" FontSize="9" FontFamily="Arial"/>
+
+                                        <Rectangle Width="40" Height="156" Canvas.Left="12" Canvas.Top="42"
+                                           Fill="#222222" Opacity="0.7" RadiusX="3" RadiusY="3"/>
+
+                                        <Line X1="12" Y1="120" X2="52" Y2="120" Stroke="#444444" StrokeThickness="1"/>
+                                        <TextBlock Text="0°" Canvas.Left="5" Canvas.Top="115"
+                                           Foreground="#AAAAAA" FontSize="9" FontFamily="Arial"/>
+
+                                        <Line X1="12" Y1="81" X2="52" Y2="81" Stroke="#444444" StrokeThickness="1"/>
+                                        <TextBlock Text="45°" Canvas.Left="0" Canvas.Top="76"
+                                           Foreground="#AAAAAA" FontSize="9" FontFamily="Arial"/>
+
+                                        <Line X1="12" Y1="42" X2="52" Y2="42" Stroke="#444444" StrokeThickness="1"/>
+                                        <TextBlock Text="90°" Canvas.Left="0" Canvas.Top="37"
+                                           Foreground="#AAAAAA" FontSize="9" FontFamily="Arial"/>
+
+                                        <Line X1="12" Y1="159" X2="52" Y2="159" Stroke="#444444" StrokeThickness="1"/>
+                                        <TextBlock Text="-45°" Canvas.Left="-5" Canvas.Top="154"
+                                           Foreground="#AAAAAA" FontSize="9" FontFamily="Arial"/>
+
+                                        <Line X1="12" Y1="198" X2="52" Y2="198" Stroke="#444444" StrokeThickness="1"/>
+                                        <TextBlock Text="-90°" Canvas.Left="-5" Canvas.Top="193"
+                                           Foreground="#AAAAAA" FontSize="9" FontFamily="Arial"/>
+
+                                        <Polygon x:Name="ElevationArrow"
+                                         Points="52,94 64,99 64,89"
+                                         Fill="#00FFFF" Canvas.Left="0" Canvas.Top="0"/>
+
+                                        <TextBlock x:Name="ElevationAngleText"
+                                           Text="0°" Canvas.Left="68" Canvas.Top="89"
+                                           Foreground="#00FFFF" FontSize="9" FontWeight="Bold" FontFamily="Arial"/>
+
+                                        <Rectangle Width="150" Height="32" Canvas.Left="10" Canvas.Top="200"
+                                           Fill="Black" Opacity="0.5" RadiusX="2" RadiusY="2"/>
+
+                                        <Rectangle Width="8" Height="6" Canvas.Left="16" Canvas.Top="206"
+                                           Fill="#FF0000" Opacity="0.5"/>
+                                        <TextBlock Text="Ateş Kısıtlama Bölgesi" Canvas.Left="30" Canvas.Top="202"
+                                               Foreground="White" FontSize="10" FontFamily="Arial"/>
+
+                                        <Rectangle Width="8" Height="6" Canvas.Left="16" Canvas.Top="218"
+                                           Fill="#0000FF" Opacity="0.5"/>
+                                        <TextBlock Text="Hareket Kısıtlama Bölgesi" Canvas.Left="30" Canvas.Top="214"
+                                           Foreground="White" FontSize="10" FontFamily="Arial"/>
+                                    </Canvas>
+                                </Viewbox>
+                            </Border>
+
+                            <!-- Hidden Forbidden Zone Settings Panel -->
+                            <ScrollViewer x:Name="ForbiddenZoneSettingsPanel" Visibility="Collapsed"
+                                          VerticalScrollBarVisibility="Auto"
+                                          Background="#1A1B1F" Margin="8">
+                                <StackPanel Margin="8">
+                                    <!-- The backend has no forbidden zone enforcement
+                                         yet (open item V8). The GUI defines the zones
+                                         and publishes them so the wire format is
+                                         settled, but nothing acts on them. Saying so
+                                         on screen is the whole point of this label. -->
+                                    <Border Background="#3A2A15" BorderBrush="{StaticResource WarningYellow}"
+                                            BorderThickness="1" CornerRadius="3"
+                                            Padding="8,5" Margin="0,0,0,10">
+                                        <TextBlock Text="⚠ BÖLGELER UYGULANMIYOR — arka uç desteği henüz yok. Bu ayarlar yalnızca ekranda çizilir; taret bölgelere girmekten veya içlerinde ateş etmekten alıkonmaz."
+                                                   Foreground="{StaticResource WarningYellow}"
+                                                   FontFamily="Arial" FontSize="11"
+                                                   TextWrapping="Wrap"/>
+                                    </Border>
+
+                                    <TextBlock Text="Ateş Kısıtlama Bölgesi (kırmızı):"
+                                               Foreground="White" FontFamily="Arial" FontSize="12" Margin="0,0,0,5"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                        <TextBox x:Name="FireStartAngleTextBox" Width="60" Margin="0,0,5,0"/>
+                                        <TextBlock Text="° - " Foreground="White" VerticalAlignment="Center"/>
+                                        <TextBox x:Name="FireEndAngleTextBox" Width="60" Margin="5,0,0,0"/>
+                                    </StackPanel>
+
+                                    <TextBlock Text="Hareket Kısıtlama Bölgesi (mavi):"
+                                              Foreground="White" FontFamily="Arial" FontSize="12" Margin="0,6,0,5"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                        <TextBox x:Name="MoveStartAngleTextBox" Width="60" Margin="0,0,5,0"/>
+                                        <TextBlock Text="° - " Foreground="White" VerticalAlignment="Center"/>
+                                        <TextBox x:Name="MoveEndAngleTextBox" Width="60" Margin="5,0,0,0"/>
+                                    </StackPanel>
+
+                                    <Button Content="Uygula"
+                                            Width="100" HorizontalAlignment="Left" Height="26"
+                                            Background="{StaticResource ButtonGradient}"
+                                            Foreground="White" BorderThickness="0"
+                                            Click="ApplyForbiddenZoneSettings_Click"/>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
+                    </TabItem>
+
+                    <TabItem Header="Algılama">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="10">
+                            <Grid x:Name="PerceptionTuningHost"/>
+                        </ScrollViewer>
+                    </TabItem>
+
+                    <TabItem Header="Angajman">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="10">
+                            <Grid x:Name="EngagementTuningHost"/>
+                        </ScrollViewer>
+                    </TabItem>
+
+                    <TabItem Header="Taret">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="10">
+                            <Grid x:Name="TurretTuningHost"/>
+                        </ScrollViewer>
+                    </TabItem>
+
+                    <TabItem Header="Kalibrasyon">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="10">
+                            <Grid x:Name="CalibrationHost"/>
+                        </ScrollViewer>
+                    </TabItem>
+
+                    <TabItem Header="Görevler">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="10">
+                            <Grid x:Name="MissionsHost"/>
+                        </ScrollViewer>
+                    </TabItem>
+                </TabControl>
+            </Grid>
         </Grid>
     </Grid>
-
-
 </Window>

@@ -1,4 +1,6 @@
-﻿using System;
+﻿#nullable disable
+
+using System;
 using Timer = System.Timers.Timer;
 using WpfControls = System.Windows.Controls;
 using System.Windows;
@@ -9,32 +11,21 @@ using System.Windows.Threading;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
-using System.ComponentModel; // Required for CancelEventArgs
+using System.ComponentModel;
 using System.Windows.Interop;
-using OpenCvSharp;
-using OpenCvSharp.Extensions;
-using OpenCvSharp.WpfExtensions;
 using System.Threading;
-using System.Windows.Threading;
 using System.Collections.Generic;
-using System.IO.Packaging;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Linq;
 using Newtonsoft.Json.Linq;
-using OpenCvSharp.Extensions;
-using System.Windows.Input; // Required for MouseButtonEventArgs
 using WebSocketSharp;
-
-
 
 namespace HSS_GUI_Real_Data_with_ROS2
 {
 
     public partial class MainWindow : System.Windows.Window
     {
-        private Random random;
-
         private ErrorPlotWindow errorPlotWindow;
         private V2ControlWindow v2Window;
 
@@ -57,24 +48,15 @@ namespace HSS_GUI_Real_Data_with_ROS2
             InitializeComponent();
             SetupMovementTimer();
             dispatcher = Application.Current.Dispatcher;
+
+            // Build the V2 panels BEFORE subscribing. rosbridge callbacks
+            // arrive on a background thread and can land within milliseconds
+            // of the first subscribe; if the panels did not exist yet, the
+            // first message would hit a null reference.
+            BuildV2Panels();
+
             InitializeRosBridge();
             InitializeImageStream();
-
-            // manualRotateTimer and elevationTimer used to live here. They were
-            // V1 leftovers that moved the dial locally to fake turret motion.
-            // Neither was ever started -- the dial is driven by real telemetry
-            // from /gun/current_direction and /gun/elevation_angle -- so they
-            // were dead objects rebuilt on every launch. Removed.
-
-
-
-            // The timer is created ONCE, by SetupMovementTimer() at the top of
-            // this constructor, and is deliberately NOT started here. It runs
-            // only while a jog control is held; UpdateMovementTimer() starts
-            // and stops it. Previously a second timer was built at this point,
-            // discarding the first, and started unconditionally -- so the GUI
-            // published /navigation/cmd_vel at 20 Hz from launch onwards.
-            movementSpeed = MovementSpeedSlider.Value;
 
             // Everything is built and ROS is up: from here a Checked event is
             // a real operator action, not our own initialisation.
@@ -82,8 +64,8 @@ namespace HSS_GUI_Real_Data_with_ROS2
             // We deliberately do NOT publish "manual" here. The backend already
             // boots in manual (D19), and if the operator restarts the GUI while
             // the system is running, publishing on startup would silently
-            // change its mode. In Stage C we will instead read the real mode
-            // from /engagement/status and move the dot to match.
+            // change its mode. /engagement/status moves the dot to match the
+            // real mode as soon as the first status message arrives.
             suppressModeEvents = false;
         }
 
@@ -91,21 +73,22 @@ namespace HSS_GUI_Real_Data_with_ROS2
         {
             ros = new RosBridgeClient(rosbridgeIP);
 
-            // Subscriptions
-           // ros.Subscribe("/camera/image_base64", CameraCallback);
-            ros.Subscribe("/system/status", StatusCallback);
-            ros.Subscribe("/target/range", RangeCallback);
+            // ── V1 topics that are still in the V2 contract ──
             ros.Subscribe("/gun/current_direction", CurrentDirectionCallback);
             ros.Subscribe("/gun/elevation_angle", ElevationAngleCallback);
             ros.Subscribe("/system/logs", LogCallback);
-            ros.Subscribe("/image_processed_base64", CameraCallback);
-            //ros.Subscribe("/target_detection_raw", OnDetectionsReceived);
-            ros.Subscribe("/system/status/system", OnSystemStatusReceived);
-            ros.Subscribe("/system/status/motor", OnMotorStatusReceived);
             ros.Subscribe("/system/status/connection", OnConnectionStatusReceived);
-            ros.Subscribe("/vision/error", VisionErrorCallback);
 
+            // ── V2 topics: targets, engagement, perception, telemetry, config ──
+            SubscribeV2Topics();
 
+            // Removed subscriptions, all to topics with no V2 publisher:
+            //   /system/status          → replaced by /engagement/status
+            //   /system/status/system   → replaced by /turret/telemetry
+            //   /system/status/motor    → replaced by per-axis servo health
+            //   /target/range           → replaced by distance_m per group
+            //   /image_processed_base64 → video is the WebSocket on port 8765
+            //   /vision/error           → replaced by aim.pixel_error_x / _y
 
             Console.WriteLine("✅ ROS connection initialized and subscriptions active.");
         }
@@ -130,11 +113,25 @@ namespace HSS_GUI_Real_Data_with_ROS2
                         try
                         {
                             using var ms = new MemoryStream(binaryData);
+
+                            // At 1x there is nothing to crop, so the JPEG goes
+                            // straight into a BitmapImage. The old path always
+                            // round-tripped through System.Drawing and re-encoded
+                            // every frame as a ~7 MB BMP, on the UI thread.
+                            if (zoomFactor == 1.0)
+                            {
+                                var direct = new BitmapImage();
+                                direct.BeginInit();
+                                direct.StreamSource = ms;
+                                direct.CacheOption = BitmapCacheOption.OnLoad;
+                                direct.EndInit();
+                                direct.Freeze();
+                                cameraPreview.Source = direct;
+                                return;
+                            }
+
                             using var originalBitmap = new System.Drawing.Bitmap(ms);
-                            Bitmap zoomedBitmap = ApplyZoom(
-                                originalBitmap,
-                                zoomFactor
-                            );
+                            using var zoomedBitmap = ApplyZoom(originalBitmap, zoomFactor);
                             using var memStream = new MemoryStream();
                             zoomedBitmap.Save(
                                 memStream,
@@ -148,7 +145,6 @@ namespace HSS_GUI_Real_Data_with_ROS2
                             bitmapImage.EndInit();
                             bitmapImage.Freeze();
                             cameraPreview.Source = bitmapImage;
-                            zoomedBitmap.Dispose();
                         }
                         catch (Exception ex)
                         {
@@ -249,18 +245,6 @@ namespace HSS_GUI_Real_Data_with_ROS2
             }));
         }
 
-        private void VisionErrorCallback(Newtonsoft.Json.Linq.JObject msg)
-        {
-            // /vision/error is Float32MultiArray → msg["data"] is [error_x, error_y]
-            var data = msg["data"] as JArray;
-            if (data == null || data.Count < 2) return;
-
-            double ex = data[0].ToObject<double>();
-            double ey = data[1].ToObject<double>();
-
-            dispatcher.Invoke(() => errorPlotWindow?.AddError(ex, ey));
-        }
-
         private void OpenErrorPlot_Click(object sender, RoutedEventArgs e)
         {
             if (errorPlotWindow == null)
@@ -289,64 +273,6 @@ namespace HSS_GUI_Real_Data_with_ROS2
             }
         }
 
-        // ✅ Section 3: Range Callback
-        private void RangeCallback(Newtonsoft.Json.Linq.JObject msg)
-        {
-            // JSON numbers always use '.' as the decimal separator. Parsing
-            // with the current culture fails on a Turkish Windows, where the
-            // separator is ','.
-            if (float.TryParse(msg["data"]?.ToString(),
-                               System.Globalization.NumberStyles.Float,
-                               System.Globalization.CultureInfo.InvariantCulture,
-                               out float range))
-            {
-                dispatcher.Invoke(() =>
-                {
-                    RangeTextBlock.Text = $"Menzil: {range:F1} m";
-                });
-            }
-        }
-
-        // ✅ Section 4: System Status Callback
-        private void StatusCallback(Newtonsoft.Json.Linq.JObject msg)
-        {
-            string status = msg["data"]?.ToString();
-            dispatcher.Invoke(() =>
-            {
-                bool isActive = status == "Aktif";
-
-                SystemStatusText.Text = isActive ? "Aktif" : "Kapalı";
-                SystemStatusText.Foreground = (System.Windows.Media.Brush)(isActive ? Resources["SuccessGreen"] : Resources["ErrorRed"]);
-                SystemStatusEllipse.Fill = (System.Windows.Media.Brush)(isActive ? Resources["SuccessGreen"] : Resources["ErrorRed"]);
-
-                ConnectionStatusText.Text = "Bağlı";
-                ConnectionStatusText.Foreground = (System.Windows.Media.Brush)Resources["SuccessGreen"];
-                ConnectionStatusEllipse.Fill = (System.Windows.Media.Brush)Resources["SuccessGreen"];
-            });
-        }
-
-
-        private bool isSystemActive = true;
-        private bool isConnected = true;
-
-
-        private string[] sampleLogs = new string[]
-        {
-            "Sistem başlatıldı",
-            "Kameralar bağlandı",
-            "Motorlar çalışır durumda",
-            "Kalibrasyon tamamlandı",
-            "Hedef tespit edildi: Balon",
-            "Uyarı: Hedef yasak bölgeye yaklaşıyor",
-            "Hedef yok oldu",
-            "Sistem duraklatıldı",
-            "Bağlantı yeniden kuruldu"
-        };
-
-        private Timer directionTimer;
-        private float currentAngle = 0;
-
-
         // ✅ Fire Button Click → Publish /fire/command
         //
         // /fire/command is direct fire, used in manual mode. It is NOT the same
@@ -373,28 +299,16 @@ namespace HSS_GUI_Real_Data_with_ROS2
             LogMessage("FIRE", "ATEŞ komutu gönderildi");
         }
 
-
         private float directionVelocity = 0.0f; // Angular Z (Left/Right)
         private float elevationVelocity = 0.0f;  // Angular Y (Up/Down)
         private DispatcherTimer movementCmdTimer;
-
-        private void LeftButton_Click(object sender, RoutedEventArgs e)
-        {
-            currentAngle = (currentAngle - 10 + 360) % 360;
-            UpdateGunDirection(currentAngle);
-        }
-
-        private void RightButton_Click(object sender, RoutedEventArgs e)
-        {
-            currentAngle = (currentAngle + 10) % 360;
-            UpdateGunDirection(currentAngle);
-        }
+        private float currentAngle = 0;
 
         private void UpdateGunDirection(float angle)
         {
             currentAngle = angle;
             GunDirectionRotate.Angle = currentAngle;
-            GunAngleText.Text = $"{currentAngle}°";
+            GunAngleText.Text = $"{currentAngle:0.#}°";
 
             double length = 100;
             double radians = (currentAngle - 90) * Math.PI / 180;
@@ -406,17 +320,18 @@ namespace HSS_GUI_Real_Data_with_ROS2
             Canvas.SetTop(GunAngleText, y - 10);
         }
 
-        // ✅ control buttons and publish
-
         // elevationAngle is still used -- UpdateElevationDisplay() reads it to
-        // position the elevation arrow. The timers and direction counters that
-        // used to sit here were removed with their dead constructor block.
-        private int elevationAngle = 30; // Initial vertical angle (°)
+        // position the elevation arrow.
+        private int elevationAngle = 0; // Vertical angle (°)
 
-        private double movementSpeed = 60.0;
+        // Only the SIGN of cmd_vel is used by the backend, so this is a
+        // constant rather than a slider. Real per-axis speed is yaw_vmax /
+        // pitch_vmax on /turret/config, in the Taret tab. The old "Hareket
+        // Hızı" slider scaled a magnitude the backend discards, which meant
+        // it looked like a speed control and was not one.
+        private const double movementSpeed = 1.0;
         private double directionSign = 0;
         private double elevationSign = 0;
-
 
         // ✅ BUTTON HANDLERS
         private void LeftButton_Down(object sender, MouseButtonEventArgs e)
@@ -465,11 +380,9 @@ namespace HSS_GUI_Real_Data_with_ROS2
             double normalized = (elevationAngle + 90) / 180.0; // convert to [0,1]
             double y = minY + (1 - normalized) * (maxY - minY);
 
-            // Adjust Y offset here
             double arrowOffset = -94;  // shift arrow upward (~half height of polygon)
-            double textOffset = -5;   // small visual centering for font
+            double textOffset = -5;    // small visual centering for font
 
-            // Move both arrow and text to same Y
             Canvas.SetTop(ElevationArrow, y + arrowOffset);
             Canvas.SetTop(ElevationAngleText, y + textOffset);
 
@@ -490,70 +403,20 @@ namespace HSS_GUI_Real_Data_with_ROS2
             {
                 Text = $"{DateTime.Now:HH:mm:ss} [{level}] {message}",
                 Foreground = color,
-                Margin = new Thickness(5)
+                FontFamily = new System.Windows.Media.FontFamily("Arial"),
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(2)
             };
 
             LogStackPanel.Children.Add(logEntry);
-            if (LogStackPanel.Children.Count > 100)
+            if (LogStackPanel.Children.Count > 200)
                 LogStackPanel.Children.RemoveAt(0);
 
-            // Without this the operator watches the oldest 15 lines while the
+            // Without this the operator watches the oldest lines while the
             // interesting ones pile up out of sight below.
             LogScrollViewer.ScrollToEnd();
         }
-
-
-        // ✅ Section 2: Camera Callback
-        private void CameraCallback(Newtonsoft.Json.Linq.JObject msg)
-        {
-            string base64 = msg["data"]?.ToString();
-            if (!string.IsNullOrEmpty(base64))
-            {
-                dispatcher.Invoke(() =>
-                {
-                    try
-                    {
-                        byte[] binaryData = Convert.FromBase64String(base64);
-                        using var ms = new MemoryStream(binaryData);
-                        using var originalBitmap = new System.Drawing.Bitmap(ms);
-
-                        Bitmap zoomedBitmap = ApplyZoom(originalBitmap, zoomFactor);
-
-                        // Convert to BitmapImage
-                        using var memStream = new MemoryStream();
-                        zoomedBitmap.Save(memStream, System.Drawing.Imaging.ImageFormat.Bmp);
-                        memStream.Position = 0;
-
-                        var bitmapImage = new BitmapImage();
-                        bitmapImage.BeginInit();
-                        bitmapImage.StreamSource = memStream;
-                        bitmapImage.CacheOption = BitmapCacheOption.OnLoad;
-                        bitmapImage.EndInit();
-                        bitmapImage.Freeze();
-
-                        cameraPreview.Source = bitmapImage;
-                        zoomedBitmap.Dispose();
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine("❌ Camera decode/zoom error: " + ex.Message);
-                    }
-                });
-            }
-        }
-
-
-
-        // Removed here: OperationStep, savedOperations, RefreshOperationsUI,
-        // AddSampleOperation, BtnYeniEkle_Click, BtnSil_Click, AddOperation,
-        // AddOperation_Click, PublishOperationCreate, ShowOperationInputPanel,
-        // TextBox_GotFocus, TextBox_LostFocus, DeleteLastOperation_Click,
-        // OperationSelect_Click, OperationBorder_MouseLeftButtonDown,
-        // LoadOperation_Click, PublishOperationActivate, and the TargetMode enum.
-        //
-        // All of it drove the Operations panel, which published to
-        // /operation/create and /operation/activate. Neither topic has a V2
-        // subscriber, so every one of these controls was inert.
 
         private void MenzilCheckbox_Checked(object sender, RoutedEventArgs e)
         {
@@ -565,31 +428,19 @@ namespace HSS_GUI_Real_Data_with_ROS2
             RangeIndicator.Visibility = Visibility.Collapsed;
         }
 
-        private void TargetMarkersCheckbox_Checked(object sender, RoutedEventArgs e)
-        {
-            TargetMarkers.Visibility = Visibility.Visible;
-        }
-
-        private void TargetMarkersCheckbox_Unchecked(object sender, RoutedEventArgs e)
-        {
-            TargetMarkers.Visibility = Visibility.Collapsed;
-        }
-
         private void Window_Loaded(object sender, RoutedEventArgs e)
         {
-            // G8: this used to reach into OperationsPanel.Children by INDEX --
-            // Children[0], [1], [2] -- and attach hardcoded parameters to
-            // whatever Border happened to sit at each position. Reordering the
-            // XAML would have silently mismatched names to data. Gone with the
-            // panel it configured.
             this.Focus();
         }
-
 
         // ✅ KEYBOARD HANDLERS - keyDown
         private void Window_KeyDown(object sender, KeyEventArgs e)
         {
             if (e.IsRepeat) return;
+
+            // Do not jog the turret because the operator is typing a number
+            // into a calibration or mission field.
+            if (Keyboard.FocusedElement is System.Windows.Controls.TextBox) return;
 
             switch (e.Key)
             {
@@ -645,18 +496,6 @@ namespace HSS_GUI_Real_Data_with_ROS2
             Window_KeyUp(this, e);
         }
 
-        // ✅ ROS Publisher for Manual Keyboard Control
-        private void PublishManualControl(string direction, bool isActive)
-        {
-            var manualMsg = new Newtonsoft.Json.Linq.JObject
-            {
-                ["direction"] = direction,
-                ["is_active"] = isActive
-            };
-            ros.Publish("/manual/control", manualMsg);
-            Console.WriteLine($"✅ /manual/control {direction}: {(isActive ? "Started" : "Stopped")}");
-        }
-
         // ── Çalışma modu — G3 ──────────────────────────────────────────────
         // The V1 radio buttons had no handlers at all. Selecting "Tam Otomatik"
         // moved the dot and published nothing, so autonomous mode silently
@@ -664,11 +503,19 @@ namespace HSS_GUI_Real_Data_with_ROS2
         //
         // suppressModeEvents stops us publishing when WE set IsChecked from
         // code: at XAML startup, when a declined full-auto confirmation puts
-        // the dot back, and later when we sync the buttons to the mode the
-        // backend reports. Without it, every display update would echo back
-        // out as a command.
+        // the dot back, and when /engagement/status syncs the buttons to the
+        // mode the backend reports. Without it, every display update would
+        // echo back out as a command.
         private bool suppressModeEvents = true;
         private string lastAcceptedMode = "manual";
+
+        // When the operator last sent a mode. /engagement/status arrives at
+        // 5 Hz and re-syncs the radio buttons to the backend's mode; without
+        // a short grace period the dot would snap back to the old mode for
+        // one cycle while the node switches, which reads as a bug. After the
+        // grace period the sync resumes, so a mode change that genuinely
+        // failed still corrects itself on screen.
+        private DateTime lastModeCommandUtc = DateTime.MinValue;
 
         private void ModeRadio_Checked(object sender, RoutedEventArgs e)
         {
@@ -702,12 +549,14 @@ namespace HSS_GUI_Real_Data_with_ROS2
                 ModeStatusText.Text = "Gönderilen mod: — (ROS bağlı değil)";
                 ModeStatusText.Foreground =
                     (System.Windows.Media.Brush)Resources["ErrorRed"];
+                LogMessage("ERROR", $"Mod değiştirilemedi ({mode}): ROS bağlı değil");
                 SetModeSelection(lastAcceptedMode);
                 return;
             }
 
             ros.Publish("/system/mode", new JObject { ["data"] = mode });
             lastAcceptedMode = mode;
+            lastModeCommandUtc = DateTime.UtcNow;
 
             ModeStatusText.Text = $"Gönderilen mod: {mode}";
             ModeStatusText.Foreground =
@@ -718,26 +567,15 @@ namespace HSS_GUI_Real_Data_with_ROS2
         /// Moves the radio selection without publishing anything.
         private void SetModeSelection(string mode)
         {
+            bool prev = suppressModeEvents;
             suppressModeEvents = true;
             ManualRadioButton.IsChecked = mode == "manual";
             SemiAutoRadioButton.IsChecked = mode == "semi_auto";
             FullAutoRadioButton.IsChecked = mode == "full_auto";
-            suppressModeEvents = false;
+            suppressModeEvents = prev;
         }
 
-        // DetectModeRadio_Checked removed. It toggled between a single colour
-        // picker and a friend/enemy colour pair. Neither reached the backend,
-        // and the friend/enemy pair encoded the balloon-colour allegiance rule
-        // that the sartname contradicts.
-
-        // DetectionModeComboBox_SelectionChanged and ApplyOperationParameters
-        // removed. The first drove combo boxes that lived inside the operations
-        // input panel; the second copied a saved operation's parameters into the
-        // UI, including a friend/enemy colour pair that carries no meaning --
-        // every balloon in this competition is red.
-
         // ✅ ForbiddenZoneSettings
-
         private bool isSettingsVisible = false;
 
         private void ZoneSettingsButton_Click(object sender, RoutedEventArgs e)
@@ -747,7 +585,7 @@ namespace HSS_GUI_Real_Data_with_ROS2
             ForbiddenZoneSettingsPanel.Visibility = isSettingsVisible ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        /// Accepts an angle typed with either decimal separator.
+        /// Accepts a number typed with either decimal separator.
         /// On a Turkish Windows the current culture wants "45,5" and rejects
         /// "45.5"; an operator used to either convention should not have their
         /// input silently refused. Same bug family as G5, opposite direction:
@@ -776,12 +614,9 @@ namespace HSS_GUI_Real_Data_with_ROS2
             {
                 UpdateForbiddenZones(fireStart, fireEnd, moveStart, moveEnd);
 
-                // Collapse settings panel and show forbidden zones after update
                 ForbiddenZoneSettingsPanel.Visibility = Visibility.Collapsed;
                 ForbiddenZonePanel.Visibility = Visibility.Visible;
                 isSettingsVisible = false;
-
-
             }
             else
             {
@@ -804,7 +639,6 @@ namespace HSS_GUI_Real_Data_with_ROS2
 
                 bool isLargeArc = Math.Abs(angleDiff) > 180;
 
-
                 return new PathGeometry(new[]
                 {
                     new PathFigure
@@ -823,7 +657,6 @@ namespace HSS_GUI_Real_Data_with_ROS2
                 });
             }
 
-
             FireRestrictionPath.Data = CreateArc(fireStart, fireEnd, 123, true);
             MovementRestrictionPath.Data = CreateArc(moveStart, moveEnd, 123, true);
 
@@ -835,8 +668,7 @@ namespace HSS_GUI_Real_Data_with_ROS2
             // a success icon. Nothing had been updated -- no node subscribes to
             // /safety/forbidden_zones. A control that confirms a safety feature
             // it did not apply is worse than one that plainly does nothing:
-            // the operator stops checking. It now reports what actually
-            // happened.
+            // the operator stops checking.
             LogMessage("WARNING",
                 $"Yasak bölgeler çizildi (ateş {fireStart:0.#}°-{fireEnd:0.#}°, " +
                 $"hareket {moveStart:0.#}°-{moveEnd:0.#}°) — UYGULANMIYOR, arka uç desteği yok");
@@ -845,11 +677,17 @@ namespace HSS_GUI_Real_Data_with_ROS2
         // ✅ PublishForbiddenZoneUpdate
         private void PublishForbiddenZoneUpdate(double fireStart, double fireEnd, double moveStart, double moveEnd)
         {
+            if (ros == null || !ros.IsConnected)
+            {
+                LogMessage("ERROR", "Yasak bölgeler gönderilemedi: ROS bağlı değil");
+                return;
+            }
+
             var zone = new JObject
             {
                 ["fire_start_angle"] = fireStart,
                 ["fire_end_angle"] = fireEnd,
-                ["move_start_angle"] = moveStart,   
+                ["move_start_angle"] = moveStart,
                 ["move_end_angle"] = moveEnd
             };
             var inner = new JObject { ["zones"] = new JArray { zone } };
@@ -858,8 +696,7 @@ namespace HSS_GUI_Real_Data_with_ROS2
             Console.WriteLine("📤 /safety/forbidden_zones published (no subscriber yet, V8)");
         }
 
-        // ✅ Section 6: Cleanup on Close
-        // ✅ Section 6: Cleanup on Close
+        // ✅ Cleanup on Close
         protected override void OnClosed(EventArgs e)
         {
             // Stop the retry loop FIRST. Closing the socket raises OnClose,
@@ -880,7 +717,7 @@ namespace HSS_GUI_Real_Data_with_ROS2
             dispatcher.Invoke(() =>
             {
                 UpdateGunDirection(angle);
-                errorPlotWindow?.AddYaw(angle);     // ← add this
+                errorPlotWindow?.AddYaw(angle);
             });
         }
 
@@ -890,14 +727,12 @@ namespace HSS_GUI_Real_Data_with_ROS2
             dispatcher.Invoke(() =>
             {
                 UpdateElevationDisplay(angle);
-                errorPlotWindow?.AddPitch(angle);   // ← add this
+                errorPlotWindow?.AddPitch(angle);
             });
         }
 
         // Remembers the last logged command so a 20 Hz jog logs once, not 20
-        // times a second. RosBridgeClient also prints every publish, so while
-        // jogging the console still shows the traffic -- this only stops
-        // MainWindow adding a second identical line to it.
+        // times a second.
         private float lastLoggedDirection = float.NaN;
         private float lastLoggedElevation = float.NaN;
 
@@ -942,7 +777,6 @@ namespace HSS_GUI_Real_Data_with_ROS2
             }
         }
 
-
         // ✅ Movement Timer Setup
         //
         // The ONLY place movementCmdTimer is constructed. Called once from the
@@ -958,7 +792,7 @@ namespace HSS_GUI_Real_Data_with_ROS2
             movementCmdTimer.Tick += (s, e) => PublishCmdVel();
         }
 
-        // ✅ Movement Timer Start/Stop Helpers  
+        // ✅ Movement Timer Start/Stop Helpers
         private void UpdateMovementTimer()
         {
             directionVelocity = (float)(directionSign * movementSpeed);
@@ -998,7 +832,7 @@ namespace HSS_GUI_Real_Data_with_ROS2
 
                 if (!string.IsNullOrEmpty(content))
                 {
-                    Dispatcher.Invoke(() => LogMessage(level, content));
+                    dispatcher.Invoke(() => LogMessage(level, content));
                 }
             }
             catch (Exception ex)
@@ -1007,81 +841,67 @@ namespace HSS_GUI_Real_Data_with_ROS2
             }
         }
 
-        // isTrackingActive, TrackButton_Click and TrackButtonFunctions removed
-        // with the Takip Et button. They published /system/track_command, a V1
-        // topic with no V2 subscriber.
-
-        private void MovementSpeedSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-        {
-            movementSpeed = MovementSpeedSlider.Value;
-            UpdateMovementTimer();
-        }
-
-        private bool emergencyActive = false;
         private void EmergencyStopButton_Released(object sender, RoutedEventArgs e)
         {
             if (ros == null || !ros.IsConnected)
             {
+                LogMessage("ERROR", "ACİL DURDURMA gönderilemedi: ROS bağlı değil");
                 Console.WriteLine("❌ ROS not connected. Cannot send emergency stop.");
                 return;
             }
-            // E-stop LATCHES. Pressing it again must never release it -- clearing
-            // requires the deliberate reset in the V2 panel, and the firmware also
-            // refuses to clear while the physical button is still pressed.
-            emergencyActive = true;
+
+            // E-stop LATCHES. Pressing it again must never release it --
+            // clearing requires the deliberate reset in the safety strip, and
+            // the firmware also refuses to clear while the physical button is
+            // still pressed.
             ros.Publish("/system/emergency_stop", new JObject { ["data"] = true });
-            Console.WriteLine($"🛑 Emergency stop set to: {emergencyActive}");
-            EmergencyStopButton.Background = emergencyActive
-                ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(220, 50, 50))
-                : new SolidColorBrush(System.Windows.Media.Color.FromRgb(240, 240, 240));
+            Console.WriteLine("🛑 Emergency stop sent");
+            LogMessage("ERROR", "ACİL DURDURMA gönderildi — mandal kilitlendi");
         }
 
-        // SensitivitySlider_ValueChanged removed. It published an integer
-        // 50..300 to /processing/sensitivity, a V1 topic with no V2 subscriber.
-        // The replacement is a detection confidence slider on
-        // /perception/config, whose "confidence" key takes 0.01..0.99 -- a
-        // different topic, a different range, and a different meaning, so
-        // rewiring this one in place would have been misleading.
-        //
-        // It also published on every ValueChanged, which fires continuously
-        // during a drag. The replacement publishes on release only.}
-
-        private void OnSystemStatusReceived(JToken message)
+        /// /system/status/connection is a std_msgs/String carrying JSON, not a
+        /// bare bool. Parsing it as a bool threw on every message, which is why
+        /// this indicator sat on "Bekleniyor" while every other panel was live.
+        ///
+        /// Observed fields: esp32_link, yaw_servo, pitch_servo, reason.
+        /// Per-axis servo state is reported separately here for the same reason
+        /// it is in the telemetry panel: a combined flag once let a working yaw
+        /// mask a dead pitch.
+        private void OnConnectionStatusReceived(JObject message)
         {
-            bool emergencyActive = message["data"]?.ToObject<bool>() ?? false;
+            var payload = Inner(message);
+            if (payload == null) return;
 
-            Dispatcher.BeginInvoke(() =>
+            dispatcher.Invoke(() =>
             {
-                SystemStatusIndicator.Fill = emergencyActive ? (System.Windows.Media.Brush)Resources["SuccessGreen"] : System.Windows.Media.Brushes.Red;
-                SystemStatusText.Text = emergencyActive ? "Aktif" : "Durdu";
-                SystemStatusText_2.Text = emergencyActive ? "Aktif" : "Pasif";
-                SystemStatusText_2.Foreground = (SolidColorBrush)FindResource(emergencyActive ? "SuccessGreen" : "ErrorRed");
-                SystemStatusEllipse.Fill = (SolidColorBrush)FindResource(emergencyActive ? "SuccessGreen" : "ErrorRed");
-            });
-        }
+                bool link = JBool(payload["esp32_link"]);
+                bool yawOk = JBool(payload["yaw_servo"]);
+                bool pitOk = JBool(payload["pitch_servo"]);
+                string reason = JStr(payload["reason"], "");
 
-        private void OnMotorStatusReceived(JToken message)
-        {
-            bool motorActive = message["data"]?.ToObject<bool>() ?? false;
+                string text;
+                System.Windows.Media.Brush brush;
 
-            Dispatcher.Invoke(() =>
-            {
-                MotorStatusIndicator.Fill = motorActive ? (System.Windows.Media.Brush)Resources["SuccessGreen"] : System.Windows.Media.Brushes.Gray;
-                MotorStatusText.Text = motorActive ? "Çalışıyor" : "Bekliyor";
-            });
-        }
+                if (!link)
+                {
+                    text = string.IsNullOrEmpty(reason) || reason == "ok"
+                        ? "ESP32 yok" : $"ESP32 yok ({reason})";
+                    brush = (System.Windows.Media.Brush)Resources["ErrorRed"];
+                }
+                else if (!yawOk || !pitOk)
+                {
+                    text = $"Servo hatası: yaw {(yawOk ? "✔" : "✘")} pitch {(pitOk ? "✔" : "✘")}";
+                    brush = (System.Windows.Media.Brush)Resources["ErrorRed"];
+                }
+                else
+                {
+                    text = "Bağlı";
+                    brush = (System.Windows.Media.Brush)Resources["SuccessGreen"];
+                }
 
-        private void OnConnectionStatusReceived(JToken message)
-        {
-            bool connected = message["data"]?.ToObject<bool>() ?? false;
-
-            Dispatcher.Invoke(() =>
-            {
-                ConnectionStatusIndicator.Fill = connected ? (System.Windows.Media.Brush)Resources["SuccessGreen"] : System.Windows.Media.Brushes.Red;
-                ConnectionStatusText.Text = connected ? "Bağlı" : "Bağlantı Yok";
-                ConnectionStatusText_2.Text = connected ? "Bağlı" : "Kesildi";
-                ConnectionStatusText_2.Foreground = (SolidColorBrush)FindResource(connected ? "SuccessGreen" : "ErrorRed");
-                ConnectionStatusEllipse.Fill = (SolidColorBrush)FindResource(connected ? "SuccessGreen" : "ErrorRed");
+                ConnectionStatusText_2.Text = text;
+                ConnectionStatusText_2.Foreground = brush;
+                ConnectionStatusEllipse.Fill = brush;
             });
         }
 
@@ -1093,7 +913,6 @@ namespace HSS_GUI_Real_Data_with_ROS2
             isZoomedIn = !isZoomedIn;
             zoomFactor = isZoomedIn ? 2.0 : 1.0;
 
-            // Visual indicator
             if (isZoomedIn)
             {
                 ZoomToggleButton.BorderBrush = System.Windows.Media.Brushes.LimeGreen;
@@ -1102,18 +921,18 @@ namespace HSS_GUI_Real_Data_with_ROS2
             else
             {
                 ZoomToggleButton.BorderBrush = (SolidColorBrush)(new BrushConverter().ConvertFrom("#2A2B30"));
-                ZoomToggleButton.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(42, 43, 48)); // original color
+                ZoomToggleButton.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(42, 43, 48));
             }
         }
 
-        private Bitmap ApplyZoom(Bitmap original, double zoomFactor)
+        private Bitmap ApplyZoom(Bitmap original, double zoom)
         {
-            if (zoomFactor == 1.0) return new Bitmap(original);
+            if (zoom == 1.0) return new Bitmap(original);
 
             int width = original.Width;
             int height = original.Height;
-            int newWidth = (int)(width / zoomFactor);
-            int newHeight = (int)(height / zoomFactor);
+            int newWidth = (int)(width / zoom);
+            int newHeight = (int)(height / zoom);
 
             int x = (width - newWidth) / 2;
             int y = (height - newHeight) / 2;
@@ -1130,7 +949,5 @@ namespace HSS_GUI_Real_Data_with_ROS2
             cropped.Dispose();
             return resized;
         }
-
-
     }
 }

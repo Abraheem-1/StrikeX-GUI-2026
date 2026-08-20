@@ -167,10 +167,25 @@
                                 <Border Height="30" VerticalAlignment="Top" Background="#1E1F23" 
                             CornerRadius="3,3,0,0">
                                     <Grid>
-                                        <TextBlock Text="Kamera Görüntüsü" 
-                                      Style="{StaticResource SubHeaderTextStyle}"
-                                      FontSize="14" Margin="15,0,0,0" 
-                                      VerticalAlignment="Center"/>
+                                        <StackPanel Orientation="Horizontal"
+                                                    HorizontalAlignment="Left"
+                                                    VerticalAlignment="Center"
+                                                    Margin="15,0,0,0">
+                                            <TextBlock Text="Kamera Görüntüsü"
+                                                       Style="{StaticResource SubHeaderTextStyle}"
+                                                       FontSize="14"
+                                                       VerticalAlignment="Center"/>
+                                            <Ellipse x:Name="VideoStatusEllipse"
+                                                     Width="10" Height="10"
+                                                     Fill="{StaticResource ErrorRed}"
+                                                     VerticalAlignment="Center"
+                                                     Margin="14,0,5,0"/>
+                                            <TextBlock x:Name="VideoStatusText"
+                                                       Text="Yayın: bağlanıyor…"
+                                                       Style="{StaticResource NormalTextStyle}"
+                                                       Foreground="{StaticResource ErrorRed}"
+                                                       VerticalAlignment="Center"/>
+                                        </StackPanel>
 
                                         <!-- Camera Controls -->
                                         <StackPanel Orientation="Horizontal" 
@@ -188,6 +203,18 @@
                                                       Stretch="Uniform"
                                                       Width="16" Height="16"/>
                                             </Button>
+                                            <Button Content="Hata Grafiği"
+                                                Click="OpenErrorPlot_Click"
+                                                Background="{StaticResource ButtonGradient}"
+                                                Foreground="White" FontSize="12"
+                                                Height="28" Padding="10,0" BorderThickness="0"
+                                                VerticalAlignment="Center" Margin="20,0,0,0"/>
+                                            <Button Content="V2 Panel"
+                                                Click="OpenV2Panel_Click"
+                                                Background="#2A5A2A"
+                                                Foreground="White" FontSize="12" FontWeight="Bold"
+                                                Height="28" Padding="10,0" BorderThickness="0"
+                                                VerticalAlignment="Center" Margin="8,0,0,0"/>
                                             <!--<Button Width="30" Height="30" Background="#2A2B30" 
                                        BorderThickness="0" Content="+" 
                                        Foreground="White" FontSize="18" FontWeight="Bold"/>
@@ -298,201 +325,34 @@
                     </StackPanel>
                 </Border>
 
-                <!-- Bottom Row - Logs and Operations -->
+                <!-- Bottom Row - Logs -->
+                <!-- The Operations panel used to occupy the right half of this
+                     row. It published /operation/create and /operation/activate,
+                     which no V2 node subscribes to, and its entries described
+                     friend/foe by balloon colour , the model the sartname
+                     contradicts. Removed; logs now take the full width. -->
                 <Grid Grid.Row="2">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="355"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
 
                     <!-- Logs Section -->
-                    <Border Grid.Column="0" Background="#2D2F33" 
-                BorderBrush="{StaticResource PanelStroke}" BorderThickness="1" 
-                CornerRadius="4">
+                    <Border Grid.Column="0" Background="#2D2F33"
+                            BorderBrush="{StaticResource PanelStroke}" BorderThickness="1"
+                            CornerRadius="4">
                         <Grid>
-                            <TextBlock Text="Kayıtlar ve Uyarılar" 
-                          Style="{StaticResource SubHeaderTextStyle}"
-                          Margin="15,25,0,0" VerticalAlignment="Top"/>
+                            <TextBlock Text="Kayıtlar ve Uyarılar"
+                                       Style="{StaticResource SubHeaderTextStyle}"
+                                       Margin="15,25,0,0" VerticalAlignment="Top"/>
 
                             <!-- Log Content -->
-                            <Border Background="#1A1B1F" BorderBrush="#333333" BorderThickness="1" 
-                        CornerRadius="3" Margin="15,50,15,15">
-                                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <Border Background="#1A1B1F" BorderBrush="#333333" BorderThickness="1"
+                                    CornerRadius="3" Margin="15,50,15,15">
+                                <ScrollViewer x:Name="LogScrollViewer"
+                                              VerticalScrollBarVisibility="Auto">
                                     <StackPanel x:Name="LogStackPanel" Margin="10"/>
                                 </ScrollViewer>
                             </Border>
-                        </Grid>
-                    </Border>
-
-                    <!-- Operations Section -->
-                    <Border Grid.Column="1" Background="#2D2F33" 
-                BorderBrush="{StaticResource PanelStroke}" BorderThickness="1" 
-                CornerRadius="4" Margin="10,0,0,0">
-                        <Grid>
-                            <StackPanel Orientation="Horizontal" Margin="15,14,0,0" VerticalAlignment="Top">
-                                <Path Data="M19,21H5A2,2 0 0,1 3,19V5A2,2 0 0,1 5,3H16L21,8V19A2,2 0 0,1 19,21M17,21V14H7V21M7,3V8H15" 
-                          Fill="White" Stretch="Uniform" Width="18" Height="18"/>
-                                <TextBlock Text="Kayıtlı Operasyonlar" 
-                              Style="{StaticResource SubHeaderTextStyle}"
-                              Margin="10,0,0,0"/>
-                            </StackPanel>
-
-                            <!-- Operations Content with Scroll -->
-                            <Border Background="#17181C" BorderBrush="#333333" BorderThickness="1" 
-                                    CornerRadius="3" Margin="10,40,20,48">
-                                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,-1,0,-1">
-                                    <StackPanel x:Name="OperationsPanel" Margin="5,10,5,10">
-                                        <!-- Operation 1 - Active -->
-                                        <Border Background="#2A3558" CornerRadius="2" Margin="0,0,0,5" 
-                                                MouseLeftButtonDown="OperationBorder_MouseLeftButtonDown">
-                                            <Grid>
-                                                <Rectangle Width="5" HorizontalAlignment="Left" Fill="{StaticResource SuccessGreen}"/>
-                                                <TextBlock Text="1.Asama: Balon Renki Ayirilmaksizin"
-                                                           Style="{StaticResource NormalTextStyle}"
-                                                           FontWeight="Bold" Margin="15,5,80,5"/>
-                                                <Button Content="AKTİF" Width="60" Height="20"
-                                                        HorizontalAlignment="Right" Margin="0,2,10,2"
-                                                        Background="{StaticResource ButtonGradient}"
-                                                        Foreground="White" FontSize="11" BorderThickness="0"
-                                                        Click="LoadOperation_Click"/>
-                                            </Grid>
-                                        </Border>
-
-                                        <!-- Operation 2 -->
-                                        <Border Background="#2A2B30" CornerRadius="2" Margin="0,0,0,5"
-                                                MouseLeftButtonDown="OperationBorder_MouseLeftButtonDown">
-                                            <Grid>
-                                                <TextBlock Text="2.Asama: Balon Dost Dusman"
-                                                           Style="{StaticResource NormalTextStyle}"
-                                                           FontWeight="Bold" Margin="15,5,80,5"/>
-                                                <Button Content="Yükle" Width="60" Height="20"
-                                                        HorizontalAlignment="Right" Margin="0,2,10,2"
-                                                        Background="{StaticResource ButtonGradient}"
-                                                        Foreground="White" FontSize="11" BorderThickness="0"
-                                                        Click="LoadOperation_Click"/>
-                                            </Grid>
-                                        </Border>
-
-                                        <!-- Operation 3 -->
-                                        <Border Background="#2A2B30" CornerRadius="2"
-                                                MouseLeftButtonDown="OperationBorder_MouseLeftButtonDown">
-                                            <Grid>
-                                                <TextBlock Text="3.Asama: Hedef Tanimlanmasi"
-                                                           Style="{StaticResource NormalTextStyle}"
-                                                           FontWeight="Bold" Margin="15,5,80,5"/>
-                                                <Button Content="Yükle" Width="60" Height="20"
-                                                        HorizontalAlignment="Right" Margin="0,2,10,2"
-                                                        Background="{StaticResource ButtonGradient}"
-                                                        Foreground="White" FontSize="11" BorderThickness="0"
-                                                        Click="LoadOperation_Click"/>
-                                            </Grid>
-                                        </Border>
-                                    </StackPanel>
-                                </ScrollViewer>
-                            </Border>
-
-                            <!-- Hidden Operation Input Section -->
-                            <StackPanel x:Name="OperationInputPanel" Orientation="Vertical"
-                                        Margin="15,0,15,2" VerticalAlignment="Bottom"
-                                        Visibility="Collapsed">
-
-                                <!-- Input fields here -->
-                                <!-- Operation Name -->
-                                <Grid Margin="0,2" Height="25">
-                                    <TextBox x:Name="OperationNameTextBox"
-                                             Background="#2A2B30"
-                                             Foreground="White"
-                                             BorderBrush="#555"
-                                             CaretBrush="White"
-                                             VerticalContentAlignment="Center"
-                                             Padding="5,0,0,0"
-                                             GotFocus="TextBox_GotFocus"
-                                             LostFocus="TextBox_LostFocus"/>
-                                    <TextBlock x:Name="OperationNameHint"
-                                               Text="Operasyon Adı"
-                                               Foreground="Gray"
-                                               Margin="10,0,0,0"
-                                               VerticalAlignment="Center"
-                                               IsHitTestVisible="False"/>
-                                </Grid>
-
-                                <!-- Mode ComboBox -->
-                                <ComboBox x:Name="ModeComboBox" Margin="0,2" SelectedIndex="0"
-                                          Height="25" Background="#2A2B30" Foreground="Black">
-                                    <ComboBoxItem Content="Manuel"/>
-                                    <ComboBoxItem Content="Yarı-Otomatik"/>
-                                    <ComboBoxItem Content="Tam Otomatik"/>
-                                    <ComboBoxItem Content="Özel"/>
-                                </ComboBox>
-
-                                <!-- DetectionMode ComboBox -->
-                                <ComboBox x:Name="DetectionModeComboBox" Margin="0,2" SelectedIndex="0"
-                                          Height="25" Background="#2A2B30" Foreground="Black"
-                                          SelectionChanged="DetectionModeComboBox_SelectionChanged">
-                                    <ComboBoxItem Content="Normal"/>
-                                    <ComboBoxItem Content="Dost-Düşman"/>
-                                </ComboBox>
-
-                                <!-- Target ComboBox -->
-                                <ComboBox x:Name="TargetComboBox" Margin="0,2" SelectedIndex="0"
-                                          Height="25" Background="#2A2B30" Foreground="Black">
-                                    <ComboBoxItem Content="Balon" />
-                                    <ComboBoxItem Content="Daire" />
-                                    <ComboBoxItem Content="Dörtgen" />
-                                    <ComboBoxItem Content="Üçgen" />
-                                    <ComboBoxItem Content="Hedef Tanımlanması" />
-                                </ComboBox>
-
-                                <!-- Color ComboBox -->
-                                <ComboBox x:Name="ColorComboBox" Margin="0,2" SelectedIndex="0"
-                                          Height="25" Background="#2A2B30" Foreground="Black">
-                                    <ComboBoxItem Content="kirmizi"/>
-                                    <ComboBoxItem Content="mavi"/>
-                                    <ComboBoxItem Content="yesil"/>
-                                    <ComboBoxItem Content="hepsi"/>
-                                </ComboBox>
-
-                                <!-- Dost-Düşman Color ComboBox -->
-                                <StackPanel x:Name="FriendandEnemyColorInputPanel" Orientation="Horizontal"
-                                        Margin="0,0,0,2" VerticalAlignment="Bottom"
-                                        Visibility="Collapsed">
-                                    <ComboBox x:Name="FriendColorInputComboBox" Margin="0,2" SelectedIndex="0"
-                                                  Height="25" Width="200" Background="#2A2B30" Foreground="Black">
-                                        <ComboBoxItem Content="kirmizi"/>
-                                        <ComboBoxItem Content="mavi"/>
-                                        <ComboBoxItem Content="yesil"/>
-                                        <ComboBoxItem Content="hepsi"/>
-                                    </ComboBox>
-                                    <ComboBox x:Name="EnemyColorInputComboBox" Margin="5,2" SelectedIndex="0"
-                                                      Height="25" Width="200" Background="#2A2B30" Foreground="Black">
-                                        <ComboBoxItem Content="kirmizi"/>
-                                        <ComboBoxItem Content="mavi"/>
-                                        <ComboBoxItem Content="yesil"/>
-                                        <ComboBoxItem Content="hepsi"/>
-                                    </ComboBox>
-                                </StackPanel>
-
-                                <!-- Submit Button -->
-                                <Button Content="✅ Operasyon Ekle"
-                                        Click="AddOperation_Click"
-                                        Background="{StaticResource ButtonGradient}" Foreground="White"
-                                        FontSize="12" Margin="0,4,0,0" Height="28"/>
-                            </StackPanel>
-
-
-
-                            <!-- Operation Buttons -->
-                            <StackPanel x:Name="OperationButtonsPanel" Orientation="Horizontal" 
-                                        HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,15,15">
-                                <Button Content="Sil" Width="90" Height="28" 
-                                        Background="#555555" Foreground="White"
-                                        FontSize="12" BorderThickness="0" Margin="0,0,5,0"
-                                        Click="DeleteLastOperation_Click"/>
-                                <Button Content="Yeni Ekle" Width="90" Height="28" 
-                                        Background="{StaticResource ButtonGradient}" Foreground="White"
-                                        FontSize="12" BorderThickness="0" Click="ShowOperationInputPanel"/>
-                            </StackPanel>
-
                         </Grid>
                     </Border>
                 </Grid>
@@ -517,43 +377,41 @@
                         </Grid.ColumnDefinitions>
 
                         <!-- Left Side - System Controls -->
+                        <!-- Removed from here: the "Sistem: ACIK" label, which
+                             was hardcoded and reported ACIK whether the system
+                             was running or not; the "Kalibrasyonu Baslat"
+                             button, which had no Click handler and never did
+                             anything; and a second, unnamed Hareket Hizi
+                             slider with no handler, duplicating the one in the
+                             right column. -->
                         <StackPanel Grid.Column="0" Margin="15,15,15,15">
-                            <TextBlock Text="Sistem Kontrolleri" 
-                          Style="{StaticResource SubHeaderTextStyle}" Margin="0,0,0,15"/>
-
-                            <!-- System On/Off -->
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,15">
-                                <TextBlock Text="Sistem:" Style="{StaticResource NormalTextStyle}" 
-                              VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                <Border Background="{StaticResource PrimaryBlue}" CornerRadius="14" 
-                           Width="80" Height="28">
-                                    <TextBlock Text="AÇIK" Style="{StaticResource NormalTextStyle}" 
-                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                </Border>
-                                <Button Content="Kalibrasyonu Başlat" Width="120" Height="28" 
-                           Background="{StaticResource PrimaryBlue}" Foreground="White"
-                           FontSize="12" BorderThickness="0" Margin="10,0,0,0"/>
-                            </StackPanel>
+                            <TextBlock Text="Sistem Kontrolleri"
+                                       Style="{StaticResource SubHeaderTextStyle}" Margin="0,0,0,15"/>
 
                             <!-- Operation Mode -->
-                            <TextBlock Text="Çalışma Modu:" Style="{StaticResource NormalTextStyle}" 
-                          Margin="0,0,0,10"/>
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                            <TextBlock Text="Çalışma Modu:" Style="{StaticResource NormalTextStyle}"
+                                       Margin="0,0,0,10"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                                 <RadioButton x:Name="ManualRadioButton" Style="{StaticResource NormalRadioButtonStyle}"
-                                             Content="Manuel" GroupName="ModeGroup" />
+                                             Content="Manuel" GroupName="ModeGroup" Tag="manual"
+                                             IsChecked="True" Checked="ModeRadio_Checked"/>
                                 <RadioButton x:Name="SemiAutoRadioButton" Style="{StaticResource NormalRadioButtonStyle}"
-                                             Content="Yarı-Otomatik" GroupName="ModeGroup" Margin="20,0,0,0"/>
+                                             Content="Yarı-Otomatik" GroupName="ModeGroup" Tag="semi_auto"
+                                             Margin="20,0,0,0" Checked="ModeRadio_Checked"/>
                                 <RadioButton x:Name="FullAutoRadioButton" Style="{StaticResource NormalRadioButtonStyle}"
-                                             Content="Tam Otomatik" GroupName="ModeGroup" Margin="20,0,0,0"/>
+                                             Content="Tam Otomatik" GroupName="ModeGroup" Tag="full_auto"
+                                             Margin="20,0,0,0" Checked="ModeRadio_Checked"/>
                             </StackPanel>
-                            <RadioButton x:Name="SpecialRadioButton" Style="{StaticResource NormalRadioButtonStyle}"
-                                             Content="Özel" GroupName="ModeGroup" Margin="0,0,0,10"/>
+                            <TextBlock x:Name="ModeStatusText" Text="Gönderilen mod: —"
+                                       Style="{StaticResource SmallTextStyle}" Margin="0,0,0,12"/>
 
-
-                            <!-- Manual Controls -->
-                            <TextBlock Text="Manuel Kontroller" 
-                          Style="{StaticResource SubHeaderTextStyle}" Margin="0,0,0,5"/>
-                            <Grid Width="280" Height="171">
+                            <!-- Manual Controls: arrows only. The fire button used
+                                 to sit in the middle of this pad, one slip away
+                                 from every jog click. It now lives in its own
+                                 block at the bottom. -->
+                            <TextBlock Text="Manuel Kontroller"
+                                       Style="{StaticResource SubHeaderTextStyle}" Margin="0,0,0,5"/>
+                            <Grid Width="280" Height="130" HorizontalAlignment="Left">
                                 <!-- Up Button -->
                                 <Button x:Name="UpButton" Content="▲" Width="40" Height="40"
                                     Background="#333333" Foreground="White"
@@ -574,6 +432,16 @@
                                         HorizontalAlignment="Left" VerticalAlignment="Center"
                                         Margin="0,0,0,0"/>
 
+                                <!-- Keyboard hint, filling the space the fire
+                                     button used to occupy -->
+                                <TextBlock Text="W&#10;A S D"
+                                           Foreground="#666666"
+                                           FontFamily="Arial" FontSize="10"
+                                           TextAlignment="Center" LineHeight="13"
+                                           Width="40"
+                                           HorizontalAlignment="Left" VerticalAlignment="Center"
+                                           Margin="70,0,0,0"/>
+
                                 <!-- Right Button -->
                                 <Button x:Name="RightButton" Content="►" Width="40" Height="40"
                                         Background="#333333" Foreground="White"
@@ -593,132 +461,43 @@
                                         MouseLeave="StopElevation"
                                         HorizontalAlignment="Left" VerticalAlignment="Bottom"
                                         Margin="70,0,0,0"/>
-
-                                <!-- Fire Button -->
-                                <Button x:Name="FireButton" Content="ATEŞ" Width="80" Height="80"
-                                        Background="{StaticResource ErrorRed}" Foreground="White"
-                                        FontSize="16" FontWeight="Bold" BorderThickness="0"
-                                        Click="FireButton_Click"
-                                        HorizontalAlignment="Left" VerticalAlignment="Center"
-                                        Margin="50,0,0,0"/>
-
-                                <!-- Takip Et Button -->
-                                <Button x:Name="TrackButton" Content="Takip Et" Width="80" Height="40"
-                                        Background="#339966" Foreground="White"
-                                        FontSize="14" BorderThickness="0"
-                                        Click="TrackButton_Click"
-                                        HorizontalAlignment="Right" VerticalAlignment="Center"
-                                        Margin="0,0,10,0"/>
                             </Grid>
 
-
-                            <!-- Direction Pad -->
-
-                            <!-- Speed Adjustment -->
-                            <TextBlock Text="Hareket Hızı:" Style="{StaticResource NormalTextStyle}" 
-                          Margin="0,0,0,10"/>
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-
-                                <TextBlock Grid.Column="0" Text="Yavaş" Style="{StaticResource SmallTextStyle}" 
-                              VerticalAlignment="Center"/>
-                                <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="50" 
-                           Margin="10,0,10,0" VerticalAlignment="Center"/>
-                                <TextBlock Grid.Column="2" Text="Hızlı" Style="{StaticResource SmallTextStyle}" 
-                              VerticalAlignment="Center"/>
-                            </Grid>
+                            <!-- Separated danger block. Distance from the jog
+                                 controls is the point of this layout. -->
+                            <Rectangle Height="1" Fill="#5A2A2A" Margin="0,14,0,0"/>
+                            <TextBlock Text="TEHLİKELİ İŞLEMLER"
+                                       Foreground="#C86464"
+                                       FontFamily="Arial" FontSize="10" FontWeight="Bold"
+                                       Margin="0,8,0,6"/>
+                            <Button x:Name="FireButton" Content="ATEŞ"
+                                    Width="150" Height="40"
+                                    HorizontalAlignment="Left"
+                                    Background="#7A1F1F" Foreground="White"
+                                    BorderBrush="{StaticResource ErrorRed}" BorderThickness="2"
+                                    FontFamily="Arial" FontSize="15" FontWeight="Bold"
+                                    Click="FireButton_Click"/>
+                            <TextBlock Text="Manuel doğrudan atış. Firmware ARMED değilse reddedilir."
+                                       Style="{StaticResource SmallTextStyle}"
+                                       TextWrapping="Wrap" Margin="0,5,0,0"/>
                         </StackPanel>
 
-                        <!-- Right Side - Target Parameters -->
+                        <!-- Right Side - Turret Settings -->
+                        <!-- Removed from here: Algilanma Sekli radios, Hedef
+                             Turu, Renk, and the Dost/Dusman colour pair. None
+                             had a V2 subscriber, and the friend/enemy colour
+                             pair encoded a friend/foe rule the sartname
+                             contradicts. Every balloon in this competition is
+                             red, so balloon colour carries no allegiance
+                             information at all. The Algilama Hassasiyeti
+                             slider also went; it published to
+                             /processing/sensitivity, which no node reads. A
+                             real confidence slider on /perception/config
+                             replaces it in the tuning step. -->
                         <StackPanel Grid.Column="1" Margin="15,15,15,15">
-                            <TextBlock Text="Hedef Parametreleri" 
-                          Style="{StaticResource SubHeaderTextStyle}" Margin="0,0,0,15"/>
-
-                            <!-- Algılanma Şekli -->
-                            <!-- Algılanma Şekli -->
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                                <TextBlock Text="Algılanma Şekli:"
-                                             Style="{StaticResource NormalTextStyle}" 
-                                             VerticalAlignment="Center"/>
-                                <RadioButton x:Name="NormalModeRadio"
-                                               Content="Normal"
-                                               Style="{StaticResource NormalRadioButtonStyle}" 
-                                               GroupName="DetectMode"
-                                               IsChecked="True"
-                                               Checked="DetectModeRadio_Checked"
-                                               Margin="10,0,0,0"/>
-                                <RadioButton x:Name="DustEnemyModeRadio"
-                                               Content="Dost-Düşman"
-                                               Style="{StaticResource NormalRadioButtonStyle}" 
-                                               GroupName="DetectMode"
-                                               Checked="DetectModeRadio_Checked"
-                                               Margin="10,0,0,0"/>
-                            </StackPanel>
-
-                            <!-- Target Type -->
-                            <TextBlock Text="Hedef Türü:" 
-                                       Style="{StaticResource NormalTextStyle}" 
-                                       Margin="0,10,0,5"/>
-                            <ComboBox x:Name="TargetTypeComboBox"
-                                      Style="{StaticResource ComboBoxStyle}"
-                                      Height="28" Margin="0,0,0,15"
-                                      VerticalAlignment="Center">
-                                <ComboBoxItem Content="Balon" />
-                                <ComboBoxItem Content="Daire" />
-                                <ComboBoxItem Content="Dörtgen" />
-                                <ComboBoxItem Content="Üçgen" />
-                                <ComboBoxItem Content="Hedef Tanımlanması" />
-                            </ComboBox>
-
-                            <!-- Normal Mode Renk -->
-                            <StackPanel x:Name="NormalColorPanel" Margin="0,0,0,15">
-                                <TextBlock Text="Renk:"
-                                             Style="{StaticResource NormalTextStyle}"
-                                             Margin="0,0,0,5"/>
-                                <ComboBox x:Name="SystemColorComboBox"
-                                            Style="{StaticResource ComboBoxStyle}"
-                                            Height="28">
-                                    <ComboBoxItem Content="kirmizi"/>
-                                    <ComboBoxItem Content="mavi"/>
-                                    <ComboBoxItem Content="yesil"/>
-                                    <ComboBoxItem Content="Hepsi"/>
-                                </ComboBox>
-                            </StackPanel>
-
-                            <!-- Düst-Düşman Mode Renk (Compact, Same Row) -->
-                            <StackPanel x:Name="DustEnemyColorPanel" Visibility="Collapsed" Margin="0,0,0,15">
-                                <TextBlock Text="Renk (Düst / Düşman):"
-                                             Style="{StaticResource NormalTextStyle}"
-                                             Margin="0,0,0,5"/>
-                                <StackPanel Orientation="Horizontal">
-                                    <ComboBox x:Name="DustColorComboBox"
-                                              Style="{StaticResource ComboBoxStyle}"
-                                              Height="28"
-                                              Width="Auto"
-                                              MinWidth="100"
-                                              Margin="0,0,5,0">
-                                        <ComboBoxItem Content="kirmizi"/>
-                                        <ComboBoxItem Content="mavi"/>
-                                        <ComboBoxItem Content="yesil"/>
-                                        <ComboBoxItem Content="hepsi"/>
-                                    </ComboBox>
-
-                                    <ComboBox x:Name="EnemyColorComboBox"
-                                              Style="{StaticResource ComboBoxStyle}"
-                                              Height="28"
-                                              Width="Auto"
-                                              MinWidth="100">
-                                        <ComboBoxItem Content="kirmizi"/>
-                                        <ComboBoxItem Content="mavi"/>
-                                        <ComboBoxItem Content="yesil"/>
-                                        <ComboBoxItem Content="hepsi"/>
-                                    </ComboBox>
-                                </StackPanel>
-                            </StackPanel>
+                            <TextBlock Text="Taret Ayarları"
+                                       Style="{StaticResource SubHeaderTextStyle}"
+                                       Margin="0,0,0,15"/>
 
                             <!-- Movement Speed -->
                             <TextBlock Text="Hareket Hızı:" Style="{StaticResource NormalTextStyle}" Margin="0,0,0,10"/>
@@ -735,25 +514,6 @@
                                     Margin="10,0,10,0" VerticalAlignment="Center"
                                     ValueChanged="MovementSpeedSlider_ValueChanged"/>
                                 <TextBlock Grid.Column="2" Text="Hızlı" Style="{StaticResource SmallTextStyle}" VerticalAlignment="Center"/>
-                            </Grid>
-
-
-                            <!-- Detection Sensitivity -->
-                            <TextBlock Text="Algılama Hassasiyeti:" Style="{StaticResource NormalTextStyle}" 
-                                       Margin="0,0,0,10"/>
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-
-                                <TextBlock Grid.Column="0" Text="Düşük" Style="{StaticResource SmallTextStyle}" 
-                              VerticalAlignment="Center"/>
-                                <Slider x:Name="SensitivitySlider" Grid.Column="1" Minimum="50" Maximum="300" Value="200" 
-                           Margin="10,0,10,0" VerticalAlignment="Center" ValueChanged="SensitivitySlider_ValueChanged"/>
-                                <TextBlock Grid.Column="2" Text="Yüksek" Style="{StaticResource SmallTextStyle}" 
-                              VerticalAlignment="Center"/>
                             </Grid>
                         </StackPanel>
                     </Grid>
@@ -993,6 +753,20 @@
                             <!-- Hidden Forbidden Zone Settings Panel -->
                             <StackPanel x:Name="ForbiddenZoneSettingsPanel" Visibility="Collapsed"
                                       Background="#1A1B1F" Margin="10">
+
+                                <!-- The backend has no forbidden zone enforcement
+                                     yet (open item V8). The GUI defines the zones
+                                     and publishes them so the wire format is
+                                     settled, but nothing acts on them. Saying so
+                                     on screen is the whole point of this label. -->
+                                <Border Background="#3A2A15" BorderBrush="{StaticResource WarningYellow}"
+                                        BorderThickness="1" CornerRadius="3"
+                                        Padding="8,5" Margin="0,0,0,10">
+                                    <TextBlock Text="⚠ BÖLGELER UYGULANMIYOR — arka uç desteği henüz yok. Bu ayarlar yalnızca ekranda çizilir; taret bölgelere girmekten veya içlerinde ateş etmekten alıkonmaz."
+                                               Foreground="{StaticResource WarningYellow}"
+                                               FontFamily="Arial" FontSize="11"
+                                               TextWrapping="Wrap"/>
+                                </Border>
 
                                 <TextBlock Text="Ateş Kısıtlama Bölgesi (kirmizi):"
                                            Foreground="White" Margin="0,0,0,5"/>

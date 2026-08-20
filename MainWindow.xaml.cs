@@ -30,29 +30,27 @@ using WebSocketSharp;
 
 namespace HSS_GUI_Real_Data_with_ROS2
 {
-    public class OperationData
-    {
-        public string Mode { get; set; }
-        public string DetectionMode { get; set; }
-        public string Target { get; set; }
-        public string Color { get; set; } // for Normal mode
-        public string FriendColor { get; set; } // for Dost
-        public string EnemyColor { get; set; } // for Düşman
-    }
-
 
     public partial class MainWindow : System.Windows.Window
     {
         private Random random;
 
-        private Dictionary<string, OperationData> operationsData = new Dictionary<string, OperationData>();
+        private ErrorPlotWindow errorPlotWindow;
+        private V2ControlWindow v2Window;
 
         // ✅ ROS Initialization Section
         private RosBridgeClient ros;
-        private string rosbridgeIP = "192.168.137.7";
+        //private string rosbridgeIP = "192.168.137.7"; // Raspberry pi
+        private string rosbridgeIP = "192.168.100.1";   // Jetson, direct Ethernet
         private System.Windows.Threading.Dispatcher dispatcher;
 
         private WebSocket imageWs;
+        // Set when the window is closing, so the reconnect loop stops instead
+        // of resurrecting a socket for a window that no longer exists.
+        private bool imageStreamStopping = false;
+        // Guards against several reconnect threads stacking up: OnClose and
+        // OnError both fire on a single failure, and each would start one.
+        private bool imageReconnecting = false;
 
         public MainWindow()
         {
@@ -62,37 +60,31 @@ namespace HSS_GUI_Real_Data_with_ROS2
             InitializeRosBridge();
             InitializeImageStream();
 
-            // manual rotation left and right timer setup here:
-            manualRotateTimer = new DispatcherTimer();
-            manualRotateTimer.Interval = TimeSpan.FromMilliseconds(50);
-            manualRotateTimer.Tick += (s, e) =>
-            {
-                currentAngle = (currentAngle + 3 * manualRotateDirection + 360) % 360;
-                UpdateGunDirection(currentAngle);
-            };
+            // manualRotateTimer and elevationTimer used to live here. They were
+            // V1 leftovers that moved the dial locally to fake turret motion.
+            // Neither was ever started -- the dial is driven by real telemetry
+            // from /gun/current_direction and /gun/elevation_angle -- so they
+            // were dead objects rebuilt on every launch. Removed.
 
-            // manual rotation up and down timer setup here:
-            elevationTimer = new DispatcherTimer();
-            elevationTimer.Interval = TimeSpan.FromMilliseconds(50);
-            elevationTimer.Tick += (s, e) =>
-            {
-                elevationAngle = Math.Clamp(elevationAngle + 1 * elevationDirection, -90, 90);
-                UpdateElevationDisplay(elevationAngle);
-            };
 
-           
-            // Call AFTER components are loaded
-            this.Loaded += (s, e) => DetectModeRadio_Checked(null, null);
-            // Delay until UI fully loads
-            this.Loaded += (s, e) => DetectionModeComboBox_SelectionChanged(null, null);;
 
-            movementCmdTimer = new DispatcherTimer();
-            movementCmdTimer.Interval = TimeSpan.FromMilliseconds(50); // 20 Hz
-            movementCmdTimer.Tick += (s, e) => PublishCmdVel();
-            movementCmdTimer.Start();
-
+            // The timer is created ONCE, by SetupMovementTimer() at the top of
+            // this constructor, and is deliberately NOT started here. It runs
+            // only while a jog control is held; UpdateMovementTimer() starts
+            // and stops it. Previously a second timer was built at this point,
+            // discarding the first, and started unconditionally -- so the GUI
+            // published /navigation/cmd_vel at 20 Hz from launch onwards.
             movementSpeed = MovementSpeedSlider.Value;
 
+            // Everything is built and ROS is up: from here a Checked event is
+            // a real operator action, not our own initialisation.
+            //
+            // We deliberately do NOT publish "manual" here. The backend already
+            // boots in manual (D19), and if the operator restarts the GUI while
+            // the system is running, publishing on startup would silently
+            // change its mode. In Stage C we will instead read the real mode
+            // from /engagement/status and move the dot to match.
+            suppressModeEvents = false;
         }
 
         private void InitializeRosBridge()
@@ -111,6 +103,7 @@ namespace HSS_GUI_Real_Data_with_ROS2
             ros.Subscribe("/system/status/system", OnSystemStatusReceived);
             ros.Subscribe("/system/status/motor", OnMotorStatusReceived);
             ros.Subscribe("/system/status/connection", OnConnectionStatusReceived);
+            ros.Subscribe("/vision/error", VisionErrorCallback);
 
 
 
@@ -119,12 +112,18 @@ namespace HSS_GUI_Real_Data_with_ROS2
 
         private void InitializeImageStream()
         {
-            imageWs = new WebSocket("ws://localhost:8765");
+            imageWs = new WebSocket($"ws://{rosbridgeIP}:8765");
 
             imageWs.OnMessage += (s, e) =>
             {
                 try
                 {
+                    // The V2 perception node sends base64 JPEG as TEXT. If a
+                    // binary frame or a partial message arrives, skip it
+                    // rather than throwing once per frame.
+                    if (!e.IsText || string.IsNullOrEmpty(e.Data))
+                        return;
+
                     byte[] binaryData = Convert.FromBase64String(e.Data);
                     dispatcher.Invoke(() =>
                     {
@@ -168,21 +167,138 @@ namespace HSS_GUI_Real_Data_with_ROS2
             };
 
             imageWs.OnOpen += (s, e) =>
+            {
+                imageReconnecting = false;
+                SetVideoStatus(true, "Yayın: bağlı");
                 Console.WriteLine("✅ Image stream connected");
+            };
 
+            // A dropped stream used to log to a console nobody sees and then
+            // sit on the last frame forever. A frozen frame is indistinguish-
+            // able from a still scene, so the operator was given no signal at
+            // all that the video had died.
             imageWs.OnClose += (s, e) =>
+            {
+                SetVideoStatus(false, "Yayın: kesildi");
                 Console.WriteLine("⚠️ Image stream disconnected");
+                StartImageReconnect();
+            };
 
             imageWs.OnError += (s, e) =>
+            {
+                SetVideoStatus(false, "Yayın: hata");
                 Console.WriteLine("❌ Image stream error: " + e.Message);
+                StartImageReconnect();
+            };
 
-            imageWs.Connect();
+            // The first connection goes through the same retry loop as every
+            // later one, so starting the GUI before the Jetson is up behaves
+            // identically to losing the link mid-run.
+            StartImageReconnect();
+        }
+
+        /// Retries in the background until connected or the window closes.
+        /// Connect() blocks, so this must never run on the UI thread.
+        private void StartImageReconnect()
+        {
+            if (imageStreamStopping) return;
+            if (imageReconnecting) return;
+            imageReconnecting = true;
+
+            new Thread(() =>
+            {
+                while (!imageStreamStopping
+                       && imageWs != null
+                       && !imageWs.IsAlive)
+                {
+                    SetVideoStatus(false, "Yayın: bağlanıyor…");
+                    try
+                    {
+                        imageWs.Connect();
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine(
+                            "🔄 Image stream retry: " + ex.Message
+                        );
+                    }
+
+                    if (imageWs != null && imageWs.IsAlive)
+                        break;
+
+                    Thread.Sleep(2000);
+                }
+
+                imageReconnecting = false;
+            })
+            { IsBackground = true }.Start();
+        }
+
+        /// Called from background threads, so it marshals to the UI thread.
+        private void SetVideoStatus(bool ok, string text)
+        {
+            if (dispatcher == null) return;
+
+            dispatcher.BeginInvoke(new Action(() =>
+            {
+                var brush = (System.Windows.Media.Brush)
+                    Resources[ok ? "SuccessGreen" : "ErrorRed"];
+                VideoStatusEllipse.Fill = brush;
+                VideoStatusText.Text = text;
+                VideoStatusText.Foreground = brush;
+            }));
+        }
+
+        private void VisionErrorCallback(Newtonsoft.Json.Linq.JObject msg)
+        {
+            // /vision/error is Float32MultiArray → msg["data"] is [error_x, error_y]
+            var data = msg["data"] as JArray;
+            if (data == null || data.Count < 2) return;
+
+            double ex = data[0].ToObject<double>();
+            double ey = data[1].ToObject<double>();
+
+            dispatcher.Invoke(() => errorPlotWindow?.AddError(ex, ey));
+        }
+
+        private void OpenErrorPlot_Click(object sender, RoutedEventArgs e)
+        {
+            if (errorPlotWindow == null)
+            {
+                errorPlotWindow = new ErrorPlotWindow { Owner = this };
+                errorPlotWindow.Closed += (s, ev) => errorPlotWindow = null;
+                errorPlotWindow.Show();
+            }
+            else
+            {
+                errorPlotWindow.Activate();   // already open → bring to front
+            }
+        }
+
+        private void OpenV2Panel_Click(object sender, RoutedEventArgs e)
+        {
+            if (v2Window == null)
+            {
+                v2Window = new V2ControlWindow(ros) { Owner = this };
+                v2Window.Closed += (s, ev) => v2Window = null;
+                v2Window.Show();
+            }
+            else
+            {
+                v2Window.Activate();
+            }
         }
 
         // ✅ Section 3: Range Callback
         private void RangeCallback(Newtonsoft.Json.Linq.JObject msg)
         {
-            if (float.TryParse(msg["data"]?.ToString(), out float range))
+            // JSON numbers always use '.' as the decimal separator. Parsing
+            // with the current culture fails on a Turkish Windows, where the
+            // separator is ','.
+            if (float.TryParse(msg["data"]?.ToString(),
+                               System.Globalization.NumberStyles.Float,
+                               System.Globalization.CultureInfo.InvariantCulture,
+                               out float range))
             {
                 dispatcher.Invoke(() =>
                 {
@@ -231,30 +347,30 @@ namespace HSS_GUI_Real_Data_with_ROS2
         private float currentAngle = 0;
 
 
-        // ✅ Section 5: Fire Button Click → Publish /fire/command
+        // ✅ Fire Button Click → Publish /fire/command
+        //
+        // /fire/command is direct fire, used in manual mode. It is NOT the same
+        // as /fire/confirm, which approves a shot the system has already lined
+        // up in semi-auto. Both are in the contract and both get their own
+        // control; conflating them would let a manual button trigger an
+        // autonomous engagement.
+        //
+        // The firmware refuses FIRE unless it is ARMED and not latched in
+        // e-stop, so this button cannot discharge a disarmed turret. It still
+        // reports failure to send, because a fire command that silently went
+        // nowhere is the worst possible thing to leave unreported.
         private void FireButton_Click(object sender, RoutedEventArgs e)
         {
-            var fireMsg = new Newtonsoft.Json.Linq.JObject { ["data"] = true };
-            ros.Publish("/fire/command", fireMsg);
-
-            Console.WriteLine("✅ Fire command sent");
-
-            if (isTrackingActive)
+            if (ros == null || !ros.IsConnected)
             {
-                isTrackingActive = false;
-                TrackButtonFunctions(isTrackingActive);
+                LogMessage("ERROR", "ATEŞ komutu gönderilemedi: ROS bağlı değil");
+                Console.WriteLine("❌ Fire command NOT sent: ROS not connected");
+                return;
             }
 
-            // Optional log feedback in your UI
-            string timestamp = DateTime.Now.ToString("HH:mm:ss");
-            var logEntry = new System.Windows.Controls.TextBlock
-            {
-                Text = $"[{timestamp}] [COMMAND]: FIRE",
-                Style = (Style)Resources["LogTextStyle"],
-                Margin = new Thickness(0, 0, 0, 5),
-                Foreground = (System.Windows.Media.Brush)Resources["ErrorRed"]
-            };
-            LogStackPanel.Children.Add(logEntry);
+            ros.Publish("/fire/command", new JObject { ["data"] = true });
+            Console.WriteLine("✅ Fire command sent");
+            LogMessage("FIRE", "ATEŞ komutu gönderildi");
         }
 
 
@@ -290,13 +406,11 @@ namespace HSS_GUI_Real_Data_with_ROS2
             Canvas.SetTop(GunAngleText, y - 10);
         }
 
-        private DispatcherTimer manualRotateTimer;
-        private int manualRotateDirection = 0; // -1 for left, +1 for right
-
         // ✅ control buttons and publish
 
-        private DispatcherTimer elevationTimer;
-        private int elevationDirection = 0; // +1 = up, -1 = down
+        // elevationAngle is still used -- UpdateElevationDisplay() reads it to
+        // position the elevation arrow. The timers and direction counters that
+        // used to sit here were removed with their dead constructor block.
         private int elevationAngle = 30; // Initial vertical angle (°)
 
         private double movementSpeed = 60.0;
@@ -369,6 +483,8 @@ namespace HSS_GUI_Real_Data_with_ROS2
                 color = System.Windows.Media.Brushes.Yellow;
             else if (level.Equals("ERROR", StringComparison.OrdinalIgnoreCase))
                 color = System.Windows.Media.Brushes.Red;
+            else if (level.Equals("FIRE", StringComparison.OrdinalIgnoreCase))
+                color = System.Windows.Media.Brushes.OrangeRed;
 
             TextBlock logEntry = new TextBlock
             {
@@ -380,6 +496,10 @@ namespace HSS_GUI_Real_Data_with_ROS2
             LogStackPanel.Children.Add(logEntry);
             if (LogStackPanel.Children.Count > 100)
                 LogStackPanel.Children.RemoveAt(0);
+
+            // Without this the operator watches the oldest 15 lines while the
+            // interesting ones pile up out of sight below.
+            LogScrollViewer.ScrollToEnd();
         }
 
 
@@ -424,409 +544,16 @@ namespace HSS_GUI_Real_Data_with_ROS2
 
 
 
-        private List<OperationStep> savedOperations = new();
-
-        public class OperationStep
-        {
-            public string Name { get; set; }
-            public bool IsActive { get; set; }
-            public Action ActionToExecute { get; set; } // what this step does
-        }
-
-        private void RefreshOperationsUI()
-        {
-            OperationsPanel.Children.Clear();
-
-            foreach (var op in savedOperations)
-            {
-                var grid = new Grid { Margin = new Thickness(5) };
-
-                var label = new TextBlock
-                {
-                    Text = op.Name,
-                    FontWeight = FontWeights.SemiBold,
-                    Margin = new Thickness(5)
-                };
-
-                var toggle = new WpfControls.Button
-                {
-                    Content = op.IsActive ? "AKTİF" : "PASİF",
-                    Background = op.IsActive ? System.Windows.Media.Brushes.Green : System.Windows.Media.Brushes.Gray,
-                    Margin = new Thickness(5)
-                };
-
-                toggle.Click += (s, e) =>
-                {
-                    op.IsActive = !op.IsActive;
-                    toggle.Content = op.IsActive ? "AKTİF" : "PASİF";
-                    toggle.Background = op.IsActive ? System.Windows.Media.Brushes.Green : System.Windows.Media.Brushes.Gray;
-
-                    if (op.IsActive)
-                        op.ActionToExecute?.Invoke();
-                };
-
-                grid.Children.Add(label);
-                grid.Children.Add(toggle);
-                OperationsPanel.Children.Add(grid);
-            }
-        }
-
-        enum TargetMode { RedOnly, BlueOnly, All } // example
-        TargetMode currentTargetMode = TargetMode.RedOnly;
-        private void AddSampleOperation()
-        {
-            savedOperations.Add(new OperationStep
-            {
-                Name = "1.Aşama: Balon Rengi Ayırılmaksızın",
-                IsActive = false,
-                ActionToExecute = () =>
-                {
-                    LogMessage("NORMAL", "🎯 Operasyon 1 aktif: Her renk balon hedefleniyor.");
-                    // e.g., switch detection mode to ANY color
-                    currentTargetMode = TargetMode.All;
-                }
-            });
-
-            RefreshOperationsUI();
-        }
-
-        private void BtnYeniEkle_Click(object sender, RoutedEventArgs e)
-        {
-            AddSampleOperation();
-        }
-
-        private void BtnSil_Click(object sender, RoutedEventArgs e)
-        {
-            if (savedOperations.Count > 0)
-                savedOperations.RemoveAt(savedOperations.Count - 1);
-
-            RefreshOperationsUI();
-        }
-
-        private void AddOperation(string title, bool isActive)
-        {
-            var border = new Border
-            {
-                Background = new SolidColorBrush(isActive ? System.Windows.Media.Color.FromRgb(42, 53, 88) : System.Windows.Media.Color.FromRgb(42, 43, 48)),
-                CornerRadius = new CornerRadius(2),
-                Margin = new Thickness(0, 0, 0, 5)
-            };
-
-            var grid = new Grid();
-
-            if (isActive)
-            {
-                var leftBar = new System.Windows.Shapes.Rectangle
-                {
-                    Width = 5,
-                    HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
-                    Fill = System.Windows.Media.Brushes.LimeGreen
-                };
-                grid.Children.Add(leftBar);
-            }
-
-            var titleText = new TextBlock
-            {
-                Text = title,
-                FontWeight = FontWeights.Bold,
-                Margin = new Thickness(15, 5, 80, 5),
-                Foreground = System.Windows.Media.Brushes.White
-            };
-            grid.Children.Add(titleText);
-
-            var button = new WpfControls.Button
-            {
-                Content = isActive ? "AKTİF" : "Yükle",
-                Width = 60,
-                Height = 20,
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-                Margin = new Thickness(0, 2, 10, 2),
-                Background = new LinearGradientBrush(Colors.Blue, Colors.DarkBlue, 45),
-                Foreground = System.Windows.Media.Brushes.White,
-                FontSize = 11,
-                BorderThickness = new Thickness(0)
-            };
-
-            grid.Children.Add(button);
-            border.Child = grid;
-            OperationsPanel.Children.Add(border);
-        }
-
-        // ✅ AddOperation_Click with publishing
-        private void AddOperation_Click(object sender, RoutedEventArgs e)
-        {
-            // Get input values from the Operation Input Panel
-            string operationName = OperationNameTextBox.Text.Trim();
-            string mode = (ModeComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString();
-            string detectionMode = (DetectionModeComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString();
-            string target = (TargetComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString();
-
-            // Validate operation name
-            if (string.IsNullOrEmpty(operationName))
-            {
-                System.Windows.MessageBox.Show("Lütfen operasyon adı girin.", "Uyarı", MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
-
-            // Detect selected colors
-            string color = (ColorComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString();
-            string friendColor = (FriendColorInputComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString();
-            string enemyColor = (EnemyColorInputComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString();
-
-            // Prepare operation data
-            var operationData = new OperationData
-            {
-                Mode = mode,
-                DetectionMode = detectionMode,
-                Target = target,
-                Color = color,
-                FriendColor = friendColor,
-                EnemyColor = enemyColor
-            };
-
-            // Save operation data to dictionary
-            operationsData[operationName] = operationData;
-
-
-            // ✅ ROS Publishing
-            PublishOperationCreate(operationName, operationData);
-
-            // Create UI element for the operation
-            var operationBorder = new Border
-            {
-                Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(42, 43, 48)),
-                CornerRadius = new CornerRadius(2),
-                Margin = new Thickness(0, 0, 0, 5)
-            };
-
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition());
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var greenIndicator = new Border
-            {
-                Background = System.Windows.Media.Brushes.LimeGreen,
-                Visibility = Visibility.Collapsed
-            };
-            Grid.SetColumn(greenIndicator, 0);
-            grid.Children.Add(greenIndicator);
-
-            var nameText = new TextBlock
-            {
-                Text = operationName,
-                Style = (Style)FindResource("NormalTextStyle"),
-                FontWeight = FontWeights.Bold,
-                Margin = new Thickness(15, 5, 80, 5)
-            };
-            Grid.SetColumn(nameText, 1);
-            grid.Children.Add(nameText);
-
-            var loadButton = new WpfControls.Button
-            {
-                Content = "Yükle",
-                Width = 60,
-                Height = 20,
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-                Margin = new Thickness(0, 2, 10, 2),
-                Background = (System.Windows.Media.Brush)FindResource("ButtonGradient"),
-                Foreground = System.Windows.Media.Brushes.White,
-                FontSize = 11,
-                BorderThickness = new Thickness(0),
-                Tag = new Tuple<Border, OperationData>(operationBorder, operationData)
-            };
-            Grid.SetColumn(loadButton, 2);
-            loadButton.Click += LoadOperation_Click;
-            grid.Children.Add(loadButton);
-
-            operationBorder.Tag = greenIndicator;
-            operationBorder.Child = grid;
-            operationBorder.MouseLeftButtonDown += OperationBorder_MouseLeftButtonDown;
-            OperationsPanel.Children.Add(operationBorder);
-
-            // Reset input fields
-            OperationNameTextBox.Text = "";
-            ModeComboBox.SelectedIndex = 0;
-            DetectionModeComboBox.SelectedIndex = 0;
-            TargetComboBox.SelectedIndex = 0;
-            ColorComboBox.SelectedIndex = 0;
-            FriendColorInputComboBox.SelectedIndex = 0;
-            EnemyColorInputComboBox.SelectedIndex = 0;
-            OperationNameHint.Visibility = Visibility.Visible;
-
-            // Toggle UI visibility
-            OperationInputPanel.Visibility = Visibility.Collapsed;
-            OperationButtonsPanel.Visibility = Visibility.Visible;
-        }
-
-        private void PublishOperationCreate(string operationName, OperationData data)
-        {
-            var inner = new JObject
-            {
-                ["name"] = operationName,
-                ["mode"] = data.Mode ?? "",
-                ["detection_mode"] = data.DetectionMode ?? "",
-                ["target"] = data.Target ?? "",
-                ["color"] = data.Color ?? "",
-                ["friend_color"] = data.FriendColor ?? "",
-                ["enemy_color"] = data.EnemyColor ?? ""
-            };
-            var msg = new JObject { ["data"] = inner.ToString(Newtonsoft.Json.Formatting.None) };
-            ros.Publish("/operation/create", msg);
-            Console.WriteLine($"✅ Published /operation/create → {operationName}");
-        }
-
-        private void ShowOperationInputPanel(object sender, RoutedEventArgs e)
-        {
-            OperationInputPanel.Visibility = Visibility.Visible;
-            OperationButtonsPanel.Visibility = Visibility.Collapsed; // hide buttons
-        }
-
-        private void TextBox_GotFocus(object sender, RoutedEventArgs e)
-        {
-            if (string.IsNullOrEmpty(OperationNameTextBox.Text))
-                OperationNameHint.Visibility = Visibility.Collapsed;
-        }
-
-        private void TextBox_LostFocus(object sender, RoutedEventArgs e)
-        {
-            if (string.IsNullOrEmpty(OperationNameTextBox.Text))
-                OperationNameHint.Visibility = Visibility.Visible;
-        }
-
-        private void DeleteLastOperation_Click(object sender, RoutedEventArgs e)
-        {
-            if (selectedOperation != null)
-            {
-                OperationsPanel.Children.Remove(selectedOperation);
-                selectedOperation = null;
-            }
-            else
-            {
-                System.Windows.MessageBox.Show("Lütfen silmek istediğiniz bir operasyonu seçin.", "Uyarı", MessageBoxButton.OK, MessageBoxImage.Information);
-            }
-        }
-
-
-        private Border selectedOperation = null;
-
-        private void OperationSelect_Click(object sender, RoutedEventArgs e)
-        {
-            if (sender is WpfControls.Button button && button.Tag is Border operation)
-            {
-                // Reset previous selection color if any
-                if (selectedOperation != null)
-                    selectedOperation.BorderBrush = null;
-
-                // Mark current selection
-                selectedOperation = operation;
-                selectedOperation.BorderBrush = System.Windows.Media.Brushes.Orange;
-                selectedOperation.BorderThickness = new Thickness(2);
-            }
-        }
-
-        private DateTime lastClickTime = DateTime.MinValue;
-
-        private void OperationBorder_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-        {
-            if (e.ClickCount == 2 && sender is Border clickedBorder)
-            {
-                // Clear previous selection
-                if (selectedOperation != null)
-                    selectedOperation.BorderBrush = null;
-
-                // Set new selection
-                selectedOperation = clickedBorder;
-                selectedOperation.BorderBrush = System.Windows.Media.Brushes.Orange;
-                selectedOperation.BorderThickness = new Thickness(2);
-            }
-        }
-
-        private Border activeOperationBorder = null;
-
-        // ✅ LoadOperation_Click and published
-        private void LoadOperation_Click(object sender, RoutedEventArgs e)
-        {
-            // 1) Reset visuals for the previously active operation
-            if (activeOperationBorder != null && activeOperationBorder.Child is Grid previousGrid)
-            {
-                // remove old left-bar indicator
-                var oldBar = previousGrid.Children
-                    .OfType<System.Windows.Shapes.Rectangle>()
-                    .FirstOrDefault(r => r.Width == 5 && r.HorizontalAlignment == System.Windows.HorizontalAlignment.Left);
-                if (oldBar != null)
-                    previousGrid.Children.Remove(oldBar);
-
-                // reset text & button
-                var prevText = previousGrid.Children.OfType<TextBlock>().FirstOrDefault();
-                var prevBtn = previousGrid.Children.OfType<WpfControls.Button>().FirstOrDefault();
-                if (prevText != null)
-                {
-                    prevText.Background = System.Windows.Media.Brushes.Transparent;
-                    prevText.Foreground = System.Windows.Media.Brushes.White;
-                }
-                if (prevBtn != null)
-                {
-                    prevBtn.Content = "Yükle";
-                    prevBtn.Background = (System.Windows.Media.Brush)FindResource("ButtonGradient");
-                }
-
-                // hide previous green bar
-                if (activeOperationBorder.Tag is Border prevGreenBar)
-                    prevGreenBar.Visibility = Visibility.Collapsed;
-            }
-
-            // 2) Activate the new operation
-            if (sender is WpfControls.Button btn
-                && btn.Parent is Grid grid
-                && grid.Parent is Border newBorder)
-            {
-                activeOperationBorder = newBorder;
-
-                // reset text color
-                var newText = grid.Children.OfType<TextBlock>().FirstOrDefault();
-                if (newText != null)
-                {
-                    newText.Background = System.Windows.Media.Brushes.Transparent;
-                    newText.Foreground = System.Windows.Media.Brushes.White;
-                }
-
-                // update button
-                btn.Content = "AKTİF";
-                btn.Background = System.Windows.Media.Brushes.DarkBlue;
-
-                // show green bar
-                if (newBorder.Tag is Border greenBar)
-                    greenBar.Visibility = Visibility.Visible;
-
-                // 3) Transfer operation parameters to the system panel
-                string operationName = newText?.Text;
-                if (!string.IsNullOrEmpty(operationName)
-                    && operationsData.TryGetValue(operationName, out var data))
-                {
-                    System.Diagnostics.Debug.WriteLine("Your debug message here");
-                    ApplyOperationParameters(data);
-                    PublishOperationActivate(operationName, data);
-                }
-            }
-        }
-
-        private void PublishOperationActivate(string operationName, OperationData data)
-        {
-            var inner = new JObject
-            {
-                ["name"] = operationName,
-                ["operation_mode"] = data.Mode ?? "",
-                ["detection_mode"] = data.DetectionMode ?? "",
-                ["target"] = data.Target ?? "",
-                ["color"] = data.Color ?? "",
-                ["friend_color"] = data.FriendColor ?? "",
-                ["enemy_color"] = data.EnemyColor ?? ""
-            };
-            var msg = new JObject { ["data"] = inner.ToString(Newtonsoft.Json.Formatting.None) };
-            ros.Publish("/operation/activate", msg);
-            Console.WriteLine($"✅ Published /operation/activate → {operationName}");
-        }
+        // Removed here: OperationStep, savedOperations, RefreshOperationsUI,
+        // AddSampleOperation, BtnYeniEkle_Click, BtnSil_Click, AddOperation,
+        // AddOperation_Click, PublishOperationCreate, ShowOperationInputPanel,
+        // TextBox_GotFocus, TextBox_LostFocus, DeleteLastOperation_Click,
+        // OperationSelect_Click, OperationBorder_MouseLeftButtonDown,
+        // LoadOperation_Click, PublishOperationActivate, and the TargetMode enum.
+        //
+        // All of it drove the Operations panel, which published to
+        // /operation/create and /operation/activate. Neither topic has a V2
+        // subscriber, so every one of these controls was inert.
 
         private void MenzilCheckbox_Checked(object sender, RoutedEventArgs e)
         {
@@ -850,73 +577,12 @@ namespace HSS_GUI_Real_Data_with_ROS2
 
         private void Window_Loaded(object sender, RoutedEventArgs e)
         {
+            // G8: this used to reach into OperationsPanel.Children by INDEX --
+            // Children[0], [1], [2] -- and attach hardcoded parameters to
+            // whatever Border happened to sit at each position. Reordering the
+            // XAML would have silently mismatched names to data. Gone with the
+            // panel it configured.
             this.Focus();
-
-            // Hardcoded Operation 1
-            if (OperationsPanel.Children.Count > 0)
-            {
-                var opBorder = (Border)OperationsPanel.Children[0];
-                var grid = (Grid)opBorder.Child;
-                var loadBtn = grid.Children.OfType<WpfControls.Button>().FirstOrDefault();
-                var opName = grid.Children.OfType<TextBlock>().FirstOrDefault()?.Text;
-
-                var data = new OperationData
-                {
-                    Mode = "Manuel",
-                    DetectionMode = "Normal",
-                    Target = "balon",
-                    Color = "kirmizi",
-                    FriendColor = "mavi",
-                    EnemyColor = "kirmizi"
-                };
-
-                operationsData[opName] = data;
-                loadBtn.Tag = new Tuple<Border, OperationData>(opBorder, data);
-            }
-
-            // Hardcoded Operation 2
-            if (OperationsPanel.Children.Count > 1)
-            {
-                var opBorder = (Border)OperationsPanel.Children[1];
-                var grid = (Grid)opBorder.Child;
-                var loadBtn = grid.Children.OfType<WpfControls.Button>().FirstOrDefault();
-                var opName = grid.Children.OfType<TextBlock>().FirstOrDefault()?.Text;
-
-                var data = new OperationData
-                {
-                    Mode = "Yarı-Otomatik",
-                    DetectionMode = "Dost-Dusman",
-                    Target = "daire",
-                    Color = "mavi",
-                    FriendColor = "yesil",
-                    EnemyColor = "kirmizi"
-                };
-
-                operationsData[opName] = data;
-                loadBtn.Tag = new Tuple<Border, OperationData>(opBorder, data);
-            }
-
-            // Hardcoded Operation 3
-            if (OperationsPanel.Children.Count > 2)
-            {
-                var opBorder = (Border)OperationsPanel.Children[2];
-                var grid = (Grid)opBorder.Child;
-                var loadBtn = grid.Children.OfType<WpfControls.Button>().FirstOrDefault();
-                var opName = grid.Children.OfType<TextBlock>().FirstOrDefault()?.Text;
-
-                var data = new OperationData
-                {
-                    Mode = "Tam Otomatik",
-                    DetectionMode = "Normal",
-                    Target = "Hedef Tanimlanmasi",
-                    Color = "mavi",
-                    FriendColor = "kirmizi",
-                    EnemyColor = "mavi"
-                };
-
-                operationsData[opName] = data;
-                loadBtn.Tag = new Tuple<Border, OperationData>(opBorder, data);
-            }
         }
 
 
@@ -990,96 +656,85 @@ namespace HSS_GUI_Real_Data_with_ROS2
             ros.Publish("/manual/control", manualMsg);
             Console.WriteLine($"✅ /manual/control {direction}: {(isActive ? "Started" : "Stopped")}");
         }
-        private void DetectModeRadio_Checked(object sender, RoutedEventArgs e)
+
+        // ── Çalışma modu — G3 ──────────────────────────────────────────────
+        // The V1 radio buttons had no handlers at all. Selecting "Tam Otomatik"
+        // moved the dot and published nothing, so autonomous mode silently
+        // never engaged. These publish /system/mode as a std_msgs/String.
+        //
+        // suppressModeEvents stops us publishing when WE set IsChecked from
+        // code: at XAML startup, when a declined full-auto confirmation puts
+        // the dot back, and later when we sync the buttons to the mode the
+        // backend reports. Without it, every display update would echo back
+        // out as a command.
+        private bool suppressModeEvents = true;
+        private string lastAcceptedMode = "manual";
+
+        private void ModeRadio_Checked(object sender, RoutedEventArgs e)
         {
-            if (NormalColorPanel == null || DustEnemyColorPanel == null)
-                return; // UI not ready yet
+            if (suppressModeEvents) return;
 
-            if (NormalModeRadio.IsChecked == true)
+            var radio = sender as System.Windows.Controls.RadioButton;
+            string mode = radio?.Tag as string;
+            if (string.IsNullOrEmpty(mode)) return;
+
+            // Full auto engages and fires with no operator approval, so the
+            // operator approves the MODE once, here, before it is ever sent.
+            if (mode == "full_auto")
             {
-                NormalColorPanel.Visibility = Visibility.Visible;
-                DustEnemyColorPanel.Visibility = Visibility.Collapsed;
+                var answer = System.Windows.MessageBox.Show(
+                    "TAM OTOMATİK mod, operatör onayı olmadan ateş eder.\n\n" +
+                    "Devam edilsin mi?",
+                    "Tam Otomatik Mod",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+
+                if (answer != MessageBoxResult.Yes)
+                {
+                    SetModeSelection(lastAcceptedMode);
+                    return;
+                }
             }
-            else if (DustEnemyModeRadio.IsChecked == true)
+
+            // Never leave the UI showing a mode we failed to send.
+            if (ros == null || !ros.IsConnected)
             {
-                NormalColorPanel.Visibility = Visibility.Collapsed;
-                DustEnemyColorPanel.Visibility = Visibility.Visible;
-            }
-        }
-
-        private void DetectionModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-        {
-
-            // Avoid crash during early load
-            if (ColorComboBox == null || FriendandEnemyColorInputPanel == null || DetectionModeComboBox == null)
+                ModeStatusText.Text = "Gönderilen mod: — (ROS bağlı değil)";
+                ModeStatusText.Foreground =
+                    (System.Windows.Media.Brush)Resources["ErrorRed"];
+                SetModeSelection(lastAcceptedMode);
                 return;
-
-            string selectedMode = (DetectionModeComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString();
-
-            if (selectedMode == "Dost-Düşman")
-            {
-                ColorComboBox.Visibility = Visibility.Collapsed;
-                FriendandEnemyColorInputPanel.Visibility = Visibility.Visible;
             }
-            else // Normal or any other fallback
-            {
-                ColorComboBox.Visibility = Visibility.Visible;
-                FriendandEnemyColorInputPanel.Visibility = Visibility.Collapsed;
-            }
+
+            ros.Publish("/system/mode", new JObject { ["data"] = mode });
+            lastAcceptedMode = mode;
+
+            ModeStatusText.Text = $"Gönderilen mod: {mode}";
+            ModeStatusText.Foreground =
+                (System.Windows.Media.Brush)Resources["TextGray"];
+            LogMessage("COMMAND", $"Mod değiştirildi: {mode}");
         }
 
-        private void ApplyOperationParameters(OperationData data)
+        /// Moves the radio selection without publishing anything.
+        private void SetModeSelection(string mode)
         {
-            // 1. Set the Mode radio buttons
-            ManualRadioButton.IsChecked = data.Mode == "Manuel";
-            SemiAutoRadioButton.IsChecked = data.Mode == "Yarı-Otomatik";
-            FullAutoRadioButton.IsChecked = data.Mode == "Tam Otomatik";
-
-            // 2. Set Detection Mode (Normal or Dost-Düşman)
-            if (data.DetectionMode == "Dost-Düşman")
-            {
-                DustEnemyModeRadio.IsChecked = true;
-
-                // Trigger visibility change manually (in case it's handled in event)
-                ColorComboBox.Visibility = Visibility.Collapsed;
-                DustEnemyColorPanel.Visibility = Visibility.Visible;
-
-                // Set Dust (Friend) color
-                var friendItem = DustColorComboBox.Items
-                    .OfType<ComboBoxItem>()
-                    .FirstOrDefault(i => (string)i.Content == data.FriendColor?.Trim());
-                if (friendItem != null)
-                    DustColorComboBox.SelectedItem = friendItem;
-
-                // Set Düşman (Enemy) color
-                var enemyItem = EnemyColorComboBox.Items
-                    .OfType<ComboBoxItem>()
-                    .FirstOrDefault(i => (string)i.Content == data.EnemyColor?.Trim());
-                if (enemyItem != null)
-                    EnemyColorComboBox.SelectedItem = enemyItem;
-            }
-            else // Normal detection
-            {
-                NormalModeRadio.IsChecked = true;
-
-                // Trigger visibility change manually
-                ColorComboBox.Visibility = Visibility.Visible;
-                DustEnemyColorPanel.Visibility = Visibility.Collapsed;
-
-                var colorItem = ColorComboBox.Items
-                    .OfType<ComboBoxItem>()
-                    .FirstOrDefault(i => (string)i.Content == data.Color?.Trim());
-                if (colorItem != null)
-                    ColorComboBox.SelectedItem = colorItem;
-            }
-
-            // 3. Set Target Type
-            var targetItem = TargetTypeComboBox.Items
-                .OfType<ComboBoxItem>()
-                .FirstOrDefault(i => (string)i.Content == data.Target?.Trim());
-            if (targetItem != null)
-                TargetTypeComboBox.SelectedItem = targetItem;
+            suppressModeEvents = true;
+            ManualRadioButton.IsChecked = mode == "manual";
+            SemiAutoRadioButton.IsChecked = mode == "semi_auto";
+            FullAutoRadioButton.IsChecked = mode == "full_auto";
+            suppressModeEvents = false;
         }
+
+        // DetectModeRadio_Checked removed. It toggled between a single colour
+        // picker and a friend/enemy colour pair. Neither reached the backend,
+        // and the friend/enemy pair encoded the balloon-colour allegiance rule
+        // that the sartname contradicts.
+
+        // DetectionModeComboBox_SelectionChanged and ApplyOperationParameters
+        // removed. The first drove combo boxes that lived inside the operations
+        // input panel; the second copied a saved operation's parameters into the
+        // UI, including a friend/enemy colour pair that carries no meaning --
+        // every balloon in this competition is red.
 
         // ✅ ForbiddenZoneSettings
 
@@ -1092,12 +747,32 @@ namespace HSS_GUI_Real_Data_with_ROS2
             ForbiddenZoneSettingsPanel.Visibility = isSettingsVisible ? Visibility.Visible : Visibility.Collapsed;
         }
 
+        /// Accepts an angle typed with either decimal separator.
+        /// On a Turkish Windows the current culture wants "45,5" and rejects
+        /// "45.5"; an operator used to either convention should not have their
+        /// input silently refused. Same bug family as G5, opposite direction:
+        /// G5 was parsing machine JSON with a human culture, this is parsing
+        /// human input with only one of them.
+        private static bool TryParseAngle(string text, out double value)
+        {
+            if (double.TryParse(text,
+                                System.Globalization.NumberStyles.Float,
+                                System.Globalization.CultureInfo.CurrentCulture,
+                                out value))
+                return true;
+
+            return double.TryParse(text,
+                                   System.Globalization.NumberStyles.Float,
+                                   System.Globalization.CultureInfo.InvariantCulture,
+                                   out value);
+        }
+
         private void ApplyForbiddenZoneSettings_Click(object sender, RoutedEventArgs e)
         {
-            if (double.TryParse(FireStartAngleTextBox.Text, out double fireStart) &&
-                double.TryParse(FireEndAngleTextBox.Text, out double fireEnd) &&
-                double.TryParse(MoveStartAngleTextBox.Text, out double moveStart) &&
-                double.TryParse(MoveEndAngleTextBox.Text, out double moveEnd))
+            if (TryParseAngle(FireStartAngleTextBox.Text, out double fireStart) &&
+                TryParseAngle(FireEndAngleTextBox.Text, out double fireEnd) &&
+                TryParseAngle(MoveStartAngleTextBox.Text, out double moveStart) &&
+                TryParseAngle(MoveEndAngleTextBox.Text, out double moveEnd))
             {
                 UpdateForbiddenZones(fireStart, fireEnd, moveStart, moveEnd);
 
@@ -1152,10 +827,19 @@ namespace HSS_GUI_Real_Data_with_ROS2
             FireRestrictionPath.Data = CreateArc(fireStart, fireEnd, 123, true);
             MovementRestrictionPath.Data = CreateArc(moveStart, moveEnd, 123, true);
 
-            // ✅ ROS publish after UI update
+            // Published so the wire format is fixed and testable once the
+            // backend gains a subscriber (open item V8). Nothing reads it today.
             PublishForbiddenZoneUpdate(fireStart, fireEnd, moveStart, moveEnd);
 
-            System.Windows.MessageBox.Show("Bölgeler başarıyla güncellendi.", "Başarılı", MessageBoxButton.OK, MessageBoxImage.Information);
+            // The dialog here used to say "Bölgeler başarıyla güncellendi" with
+            // a success icon. Nothing had been updated -- no node subscribes to
+            // /safety/forbidden_zones. A control that confirms a safety feature
+            // it did not apply is worse than one that plainly does nothing:
+            // the operator stops checking. It now reports what actually
+            // happened.
+            LogMessage("WARNING",
+                $"Yasak bölgeler çizildi (ateş {fireStart:0.#}°-{fireEnd:0.#}°, " +
+                $"hareket {moveStart:0.#}°-{moveEnd:0.#}°) — UYGULANMIYOR, arka uç desteği yok");
         }
 
         // ✅ PublishForbiddenZoneUpdate
@@ -1165,18 +849,26 @@ namespace HSS_GUI_Real_Data_with_ROS2
             {
                 ["fire_start_angle"] = fireStart,
                 ["fire_end_angle"] = fireEnd,
-                ["move_start_angle"] = moveStart,
+                ["move_start_angle"] = moveStart,   
                 ["move_end_angle"] = moveEnd
             };
             var inner = new JObject { ["zones"] = new JArray { zone } };
             var msg = new JObject { ["data"] = inner.ToString(Newtonsoft.Json.Formatting.None) };
             ros.Publish("/safety/forbidden_zones", msg);
-            Console.WriteLine("✅ Published /safety/forbidden_zones");
+            Console.WriteLine("📤 /safety/forbidden_zones published (no subscriber yet, V8)");
         }
 
         // ✅ Section 6: Cleanup on Close
+        // ✅ Section 6: Cleanup on Close
         protected override void OnClosed(EventArgs e)
         {
+            // Stop the retry loop FIRST. Closing the socket raises OnClose,
+            // which would otherwise start a reconnect for a dead window and
+            // leave a background thread running after exit.
+            imageStreamStopping = true;
+            try { imageWs?.Close(); } catch { }
+            imageWs = null;
+
             ros?.Dispose();
             base.OnClosed(e);
             Console.WriteLine("✅ Application closed and ROS connection terminated.");
@@ -1185,23 +877,42 @@ namespace HSS_GUI_Real_Data_with_ROS2
         private void CurrentDirectionCallback(Newtonsoft.Json.Linq.JObject msg)
         {
             var angle = msg["data"]?.ToObject<float>() ?? 0f;
-            dispatcher.Invoke(() => UpdateGunDirection(angle));
+            dispatcher.Invoke(() =>
+            {
+                UpdateGunDirection(angle);
+                errorPlotWindow?.AddYaw(angle);     // ← add this
+            });
         }
 
         private void ElevationAngleCallback(Newtonsoft.Json.Linq.JObject msg)
         {
             var angle = msg["data"]?.ToObject<float>() ?? 0f;
-            dispatcher.Invoke(() => UpdateElevationDisplay(angle));
+            dispatcher.Invoke(() =>
+            {
+                UpdateElevationDisplay(angle);
+                errorPlotWindow?.AddPitch(angle);   // ← add this
+            });
         }
+
+        // Remembers the last logged command so a 20 Hz jog logs once, not 20
+        // times a second. RosBridgeClient also prints every publish, so while
+        // jogging the console still shows the traffic -- this only stops
+        // MainWindow adding a second identical line to it.
+        private float lastLoggedDirection = float.NaN;
+        private float lastLoggedElevation = float.NaN;
 
         private void PublishCmdVel()
         {
             if (ros == null || !ros.IsConnected)
             {
-                Console.WriteLine("❌ ROS not connected. Skipping publish.");
+                if (lastLoggedDirection != 0 || lastLoggedElevation != 0)
+                {
+                    Console.WriteLine("❌ ROS not connected. Skipping cmd_vel.");
+                    lastLoggedDirection = 0;
+                    lastLoggedElevation = 0;
+                }
                 return;
             }
-
 
             var msg = new Newtonsoft.Json.Linq.JObject
             {
@@ -1214,22 +925,38 @@ namespace HSS_GUI_Real_Data_with_ROS2
                 ["angular"] = new Newtonsoft.Json.Linq.JObject
                 {
                     ["x"] = 0,
-                    ["y"] = elevationVelocity,  // up/down
-                    ["z"] = directionVelocity   // left/right
+                    ["y"] = elevationVelocity,  // up/down   -- only the SIGN is used
+                    ["z"] = directionVelocity   // left/right -- only the SIGN is used
                 }
             };
             ros.Publish("/navigation/cmd_vel", msg);
-            Console.WriteLine($"✅ Published /navigation/cmd_vel → dir: {directionVelocity} elev: {elevationVelocity}");
+
+            if (directionVelocity != lastLoggedDirection
+                || elevationVelocity != lastLoggedElevation)
+            {
+                Console.WriteLine(
+                    $"✅ /navigation/cmd_vel → yaw {Math.Sign(directionVelocity)} " +
+                    $"pitch {Math.Sign(elevationVelocity)}");
+                lastLoggedDirection = directionVelocity;
+                lastLoggedElevation = elevationVelocity;
+            }
         }
 
 
         // ✅ Movement Timer Setup
+        //
+        // The ONLY place movementCmdTimer is constructed. Called once from the
+        // constructor. It is not started here -- UpdateMovementTimer() owns
+        // starting and stopping it, so the GUI publishes cmd_vel only while an
+        // operator is actually holding a jog control.
         private void SetupMovementTimer()
         {
+            if (movementCmdTimer != null) return;   // never build a second one
+
             movementCmdTimer = new DispatcherTimer();
-            movementCmdTimer.Interval = TimeSpan.FromMilliseconds(50);
+            movementCmdTimer.Interval = TimeSpan.FromMilliseconds(50); // 20 Hz
             movementCmdTimer.Tick += (s, e) => PublishCmdVel();
-        }   
+        }
 
         // ✅ Movement Timer Start/Stop Helpers  
         private void UpdateMovementTimer()
@@ -1280,45 +1007,9 @@ namespace HSS_GUI_Real_Data_with_ROS2
             }
         }
 
-        private bool isTrackingActive = false;
-
-        private void TrackButton_Click(object sender, RoutedEventArgs e)
-        {
-            isTrackingActive = !isTrackingActive;
-            TrackButtonFunctions(isTrackingActive);
-        }
-
-        private void TrackButtonFunctions(bool isTrackingActive)
-        {
-            // Update Button Visuals
-            if (isTrackingActive)
-            {
-                TrackButton.Content = "Takip Aktif";
-                TrackButton.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(255, 165, 0)); // Orange
-            }
-            else
-            {
-                    TrackButton.Content = "Takip Et";
-                TrackButton.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(51, 153, 102)); // Original green
-            }
-
-            // Publish Tracking Command
-            var trackMsg = new Newtonsoft.Json.Linq.JObject { ["data"] = isTrackingActive };
-            ros.Publish("/system/track_command", trackMsg);
-
-            Console.WriteLine($"✅ Track command sent: {isTrackingActive}");
-
-            // Add Log to LogStackPanel
-            string timestamp = DateTime.Now.ToString("HH:mm:ss");
-            var logEntry = new System.Windows.Controls.TextBlock
-            {
-                Text = $"[{timestamp}] [COMMAND]: TRACK = {isTrackingActive.ToString().ToUpper()}",
-                Style = (Style)Resources["LogTextStyle"],
-                Margin = new Thickness(0, 0, 0, 5),
-                Foreground = new SolidColorBrush(Colors.Orange)
-            };
-            LogStackPanel.Children.Add(logEntry);
-        }
+        // isTrackingActive, TrackButton_Click and TrackButtonFunctions removed
+        // with the Takip Et button. They published /system/track_command, a V1
+        // topic with no V2 subscriber.
 
         private void MovementSpeedSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
@@ -1334,30 +1025,26 @@ namespace HSS_GUI_Real_Data_with_ROS2
                 Console.WriteLine("❌ ROS not connected. Cannot send emergency stop.");
                 return;
             }
-            emergencyActive = !emergencyActive;
-            var stopMsg = new JObject { ["data"] = emergencyActive };
-            ros.Publish("/system/emergency_stop", stopMsg);
+            // E-stop LATCHES. Pressing it again must never release it -- clearing
+            // requires the deliberate reset in the V2 panel, and the firmware also
+            // refuses to clear while the physical button is still pressed.
+            emergencyActive = true;
+            ros.Publish("/system/emergency_stop", new JObject { ["data"] = true });
             Console.WriteLine($"🛑 Emergency stop set to: {emergencyActive}");
             EmergencyStopButton.Background = emergencyActive
                 ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(220, 50, 50))
                 : new SolidColorBrush(System.Windows.Media.Color.FromRgb(240, 240, 240));
         }
 
-        private void SensitivitySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-        {
-            if (ros == null || !ros.IsConnected)
-                return;
-
-            int sensitivityValue = (int)e.NewValue;
-
-            var msg = new Newtonsoft.Json.Linq.JObject
-            {
-                ["data"] = sensitivityValue
-            };
-
-            ros.Publish("/processing/sensitivity", msg);
-            Console.WriteLine($"📤 Sensitivity Published: {sensitivityValue}");
-        }
+        // SensitivitySlider_ValueChanged removed. It published an integer
+        // 50..300 to /processing/sensitivity, a V1 topic with no V2 subscriber.
+        // The replacement is a detection confidence slider on
+        // /perception/config, whose "confidence" key takes 0.01..0.99 -- a
+        // different topic, a different range, and a different meaning, so
+        // rewiring this one in place would have been misleading.
+        //
+        // It also published on every ValueChanged, which fires continuously
+        // during a drag. The replacement publishes on release only.}
 
         private void OnSystemStatusReceived(JToken message)
         {

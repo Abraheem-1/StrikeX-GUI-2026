@@ -1599,9 +1599,20 @@ namespace HSS_GUI_Real_Data_with_ROS2
                     ? v2SelectedGroupId
                     : JInt(payload["selected_group_id"]);
 
-                JObject shown = groups.OfType<JObject>()
-                    .FirstOrDefault(g => JInt(g["group_id"]) == follow)
-                    ?? groups.OfType<JObject>().FirstOrDefault();
+                // No fallback to groups[0]. With nothing selected, falling back
+                // to the first group made the error plot show a target the
+                // operator was not looking at -- and a plot that silently
+                // changes which target it refers to is worse than a blank one.
+                JObject shown = follow == 0
+                    ? null
+                    : groups.OfType<JObject>()
+                            .FirstOrDefault(g => JInt(g["group_id"]) == follow);
+
+                if (shown == null)
+                {
+                    RangeTextBlock.Text = "Menzil: --- m";
+                    return;
+                }
 
                 if (shown != null)
                 {

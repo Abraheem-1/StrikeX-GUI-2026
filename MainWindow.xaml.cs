@@ -294,7 +294,14 @@ namespace HSS_GUI_Real_Data_with_ROS2
                 return;
             }
 
+            // The bridge fires on a RISING edge and only clears its latch when
+            // a false arrives. Publishing true alone means the first press
+            // fires and every one after it is silently ignored -- no FIRE
+            // reaches the firmware, so there is not even an error to see.
+            // Send the falling edge immediately: the bridge sets fire_latch on
+            // the true, and the false only resets its edge detector.
             ros.Publish("/fire/command", new JObject { ["data"] = true });
+            ros.Publish("/fire/command", new JObject { ["data"] = false });
             Console.WriteLine("✅ Fire command sent");
             LogMessage("FIRE", "ATEŞ komutu gönderildi");
         }

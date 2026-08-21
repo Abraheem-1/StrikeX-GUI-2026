@@ -352,15 +352,24 @@ namespace HSS_GUI_Real_Data_with_ROS2
             UpdateMovementTimer();
         }
 
+        // Pitch jog direction.
+        //
+        // PSIGN does NOT reverse jog. In the firmware, pitSign is only used by
+        // pitCountsPerDeg(), which is on the AIM path; the jog path is a bare
+        //   pitTarget += pitDir * pitStep
+        // with no sign applied. So the axis has to be flipped here, before the
+        // sign leaves the GUI.
+        private const int PitchJogSign = -1;   // +1 if the axis is ever rewired
+
         private void UpButton_Down(object sender, MouseButtonEventArgs e)
         {
-            elevationSign = 1;
+            elevationSign = 1 * PitchJogSign;
             UpdateMovementTimer();
         }
 
         private void DownButton_Down(object sender, MouseButtonEventArgs e)
         {
-            elevationSign = -1;
+            elevationSign = -1 * PitchJogSign;
             UpdateMovementTimer();
         }
 
@@ -451,10 +460,10 @@ namespace HSS_GUI_Real_Data_with_ROS2
                     directionSign = 1;
                     break;
                 case Key.W:
-                    elevationSign = 1;
+                    elevationSign = 1 * PitchJogSign;
                     break;
                 case Key.S:
-                    elevationSign = -1;
+                    elevationSign = -1 * PitchJogSign;
                     break;
                 default:
                     return;
@@ -724,6 +733,18 @@ namespace HSS_GUI_Real_Data_with_ROS2
         private void ElevationAngleCallback(Newtonsoft.Json.Linq.JObject msg)
         {
             var angle = msg["data"]?.ToObject<float>() ?? 0f;
+
+            // The pitch axis is mechanically inverted relative to the
+            // firmware's angle reference: raising the barrel DECREASES
+            // pit_deg. PitchJogSign already corrects the commanded direction;
+            // the same factor corrects the reported angle, so the dial and the
+            // error plot follow the barrel rather than the raw number.
+            //
+            // NOTE: the Telemetri tab still shows the firmware's raw pit_deg,
+            // and the pitch axis LIMITS are also in firmware reference. Both
+            // are deliberate -- those read the firmware, not physical reality.
+            angle *= PitchJogSign;
+
             dispatcher.Invoke(() =>
             {
                 UpdateElevationDisplay(angle);

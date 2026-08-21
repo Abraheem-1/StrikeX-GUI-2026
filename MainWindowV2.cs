@@ -98,6 +98,17 @@ namespace HSS_GUI_Real_Data_with_ROS2
         // ══════════════════════════════════════════════════════════════════
         private int v2SelectedGroupId = 0;
         private bool v2Armed = false;
+
+        // Raw telemetry for the gear calibration. yaw_turret / pit_deg are the
+        // firmware's COMPUTED angle (gear ratio applied); yaw_enc / pit_enc are
+        // what the absolute encoder actually MEASURED. If the ratio is right
+        // they move together, and their disagreement is the correction.
+        private double calYawTurret, calPitDeg, calYawEnc, calPitEnc;
+        private double calStartYawT, calStartPitT, calStartYawE, calStartPitE;
+        private bool calStartCaptured = false;
+        private double calNewYawGear, calNewPitchGear;
+        private bool calResultValid = false;
+        private TextBlock calStatus;
         private bool v2Estop = false;
         private string v2BackendMode = "manual";
         private bool v2HasTarget = false;
@@ -124,6 +135,8 @@ namespace HSS_GUI_Real_Data_with_ROS2
         private TextBlock missionStatus;
         private TextBlock turretEchoNote;
         private Button turretUnlockButton;
+        private CheckBox torqueCheck;
+        private bool suppressTorque = false;
         private bool turretEchoReceived = false;
 
         private bool suppressPriorityMode = false;
@@ -260,8 +273,11 @@ namespace HSS_GUI_Real_Data_with_ROS2
             { "pit_max","pitch_max_deg" },
             { "atol",   "aim_tolerance_deg" },
             { "wdog",   "watchdog_ms" },
-            { "yvmax",  "yaw_vmax" },
-            { "pvmax",  "pitch_vmax" },
+            // yvmax/pvmax deliberately NOT echoed into the sliders. The bridge
+            // rewrites them live for aim gain scheduling, so the echo reports
+            // the current BAND, not the operator's baseline. Letting it drive
+            // the sliders would make them jump while tracking and would
+            // overwrite the tuned value.
             // protocol.py CONFIG_FIELDS echoes these as yaw_step / pit_step,
             // but the bridge's config dict calls them yaw_step / pitch_step.
             // Same split as pit_min -> pitch_min_deg.
@@ -328,6 +344,26 @@ namespace HSS_GUI_Real_Data_with_ROS2
                 tSignRow.Children.Add(SignCombo("turret_yaw_sign", "yaw_sign", "/turret/config", "Yaw", 1));
                 tSignRow.Children.Add(SignCombo("turret_pitch_sign", "pitch_sign", "/turret/config", "Pitch", 1));
                 turretStack.Children.Add(tSignRow);
+
+                turretStack.Children.Add(SectionHead("Servo torku"));
+                torqueCheck = new CheckBox
+                {
+                    Content = "Tork açık (motorlar pozisyonu tutar)",
+                    Foreground = Brushes.White,
+                    FontFamily = FF,
+                    FontSize = 12,
+                    IsChecked = true,
+                    Margin = new Thickness(0, 2, 0, 4)
+                };
+                torqueCheck.Checked += (s, e) => PublishTorque();
+                torqueCheck.Unchecked += (s, e) => PublishTorque();
+                turretStack.Children.Add(torqueCheck);
+
+                var torqueNote = Txt("Tork kapalıyken taret elle döndürülebilir. " +
+                                     "Kapatmadan önce namlunun düşmeyeceğinden emin olun.",
+                                     BrWarn, 10);
+                torqueNote.TextWrapping = TextWrapping.Wrap;
+                turretStack.Children.Add(torqueNote);
             }
             BuildCalibrationPanel();
             BuildMissionsPanel();
@@ -618,10 +654,21 @@ namespace HSS_GUI_Real_Data_with_ROS2
                     "Diğer on dört şart BİLİNMİYOR (çizgi), sağlanmış değil.";
                 blockerSummary.Foreground = BrDim;
             }
-            else if (blockers.Count == 0)
+            else if (blockers.Count == 0 && string.IsNullOrEmpty(text))
             {
                 blockerSummary.Text = "✔ Tüm şartlar sağlandı — ateşe hazır";
                 blockerSummary.Foreground = BrOk;
+            }
+            else if (blockers.Count == 0)
+            {
+                // The node reported a reason that is not one of the fifteen
+                // named interlocks -- "no engageable target". It returned
+                // before evaluating any of them, so ticks here would claim
+                // conditions were checked against a target that does not
+                // exist.
+                blockerSummary.Text = text + " — şartlar değerlendirilmedi";
+                blockerSummary.Foreground = BrWarn;
+                evaluated = false;
             }
             else
             {
@@ -987,6 +1034,50 @@ namespace HSS_GUI_Real_Data_with_ROS2
                 PublishConfigKey("/perception/config", "boresight_y_norm", by, "Boresight Y");
                 PublishConfigKey("/perception/config", "fx_norm", fx, "fx_norm");
             }));
+
+            // ── Gear ratio measurement ──
+            stack.Children.Add(SectionHead("Dişli oranı ölçümü"));
+            var gearNote = Txt("1) Başlangıcı kaydedin. 2) MANUEL modda tek yönde " +
+                               "mümkün olduğunca çevirin (30° üzeri daha doğru " +
+                               "sonuç verir). 3) Hesaplayın. Ölçüm tarete " +
+                               "hareket komutu VERMEZ.", BrFaint, 10);
+            gearNote.TextWrapping = TextWrapping.Wrap;
+            gearNote.Margin = new Thickness(0, 0, 0, 6);
+            stack.Children.Add(gearNote);
+
+            var gearRow = new WrapPanel();
+            gearRow.Children.Add(MakeV2Button("1. Başlangıcı kaydet", 170, (s, e) => CalCaptureStart()));
+            gearRow.Children.Add(MakeV2Button("2. Hesapla", 120, (s, e) => CalCompute()));
+            gearRow.Children.Add(MakeV2Button("3. Uygula", 120, (s, e) => CalApply()));
+            stack.Children.Add(gearRow);
+
+            calStatus = Txt("Ölçüm yapılmadı.", BrDim, 11);
+            calStatus.TextWrapping = TextWrapping.Wrap;
+            calStatus.Margin = new Thickness(0, 2, 0, 6);
+            stack.Children.Add(calStatus);
+
+            // ── Axis zeroing ──
+            stack.Children.Add(SectionHead("Eksen sıfırlama"));
+            var zeroNote = Txt("Tareti istenen sıfır konumuna getirin, sonra " +
+                               "sıfırlayın. DİKKAT: sıfır noktası değişince eksen " +
+                               "SINIRLARI da kayar — sıfırlamadan sonra sınırları " +
+                               "yeniden kontrol edin.", BrWarn, 10);
+            zeroNote.TextWrapping = TextWrapping.Wrap;
+            zeroNote.Margin = new Thickness(0, 0, 0, 6);
+            stack.Children.Add(zeroNote);
+
+            var zeroRow = new WrapPanel();
+            zeroRow.Children.Add(MakeV2Button("Yaw sıfırla", 130, (s, e) =>
+                SendTurretCommand("zero_yaw",
+                    "Mevcut yaw konumu 0° olarak ayarlanacak.\n\n" +
+                    "Yaw eksen sınırları bu yeni sıfıra göre kayacaktır.")));
+            zeroRow.Children.Add(MakeV2Button("Pitch sıfırla", 130, (s, e) =>
+                SendTurretCommand("zero_pitch",
+                    "Mevcut pitch konumu home olarak ayarlanacak.\n\n" +
+                    "Pitch eksen sınırları bu yeni home'a göre kayacaktır.")));
+            zeroRow.Children.Add(MakeV2Button("Pitch merkeze", 130, (s, e) =>
+                SendTurretCommand("center", null)));
+            stack.Children.Add(zeroRow);
 
             // ── Axis signs ──
             stack.Children.Add(SectionHead("Eksen yönleri — NİŞAN ÇÖZÜCÜ"));
@@ -1709,6 +1800,11 @@ namespace HSS_GUI_Real_Data_with_ROS2
 
             dispatcher.Invoke(() =>
             {
+                calYawTurret = JDbl(payload["yaw_turret"], calYawTurret);
+                calPitDeg = JDbl(payload["pit_deg"], calPitDeg);
+                calYawEnc = JDbl(payload["yaw_enc"], calYawEnc);
+                calPitEnc = JDbl(payload["pit_enc"], calPitEnc);
+
                 string state = JStr(payload["state"], "—");
                 HdrStateText.Text = state;
                 HdrStateText.Foreground = state == "ESTOP" ? BrBad
@@ -1772,6 +1868,14 @@ namespace HSS_GUI_Real_Data_with_ROS2
                 SetSignCombo("turret_yaw_sign", payload["ysign"]);
                 SetSignCombo("turret_pitch_sign", payload["psign"]);
 
+                if (payload["torque"] != null && torqueCheck != null
+                    && !torqueCheck.IsFocused)
+                {
+                    suppressTorque = true;
+                    torqueCheck.IsChecked = JBool(payload["torque"], true);
+                    suppressTorque = false;
+                }
+
                 if (!turretEchoReceived)
                 {
                     UnlockTurretTunes(true);
@@ -1824,6 +1928,171 @@ namespace HSS_GUI_Real_Data_with_ROS2
             // so they capture whatever geometry is actually in the sliders.
             EnsureStarterMissions();
             RefreshMissionList();
+        }
+
+
+        private void PublishTorque()
+        {
+            if (suppressTorque) return;
+            bool on = torqueCheck.IsChecked == true;
+            PublishConfigKey("/turret/config", "torque", on, "Servo torku");
+            LogMessage(on ? "INFO" : "WARNING",
+                       on ? "Servo torku AÇILDI" : "Servo torku KAPATILDI — taret elle hareket edebilir");
+        }
+
+        /// One-shot turret actions on /turret/command. A bare string, like
+        /// /system/mode -- not JSON, and not a config key: config is pushed
+        /// again on every connect, and re-zeroing on reconnect would be a
+        /// serious fault.
+        private void SendTurretCommand(string command, string confirmText)
+        {
+            if (confirmText != null)
+            {
+                var answer = System.Windows.MessageBox.Show(
+                    confirmText + "\n\nDevam edilsin mi?",
+                    "Eksen Sıfırlama",
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                if (answer != MessageBoxResult.Yes) return;
+            }
+
+            if (!EnsureRos($"Komut gönderilemedi ({command})")) return;
+
+            ros.Publish("/turret/command", new JObject { ["data"] = command });
+            LogMessage("COMMAND", $"Taret komutu: {command}");
+        }
+
+        private void CalCaptureStart()
+        {
+            calStartYawT = calYawTurret;
+            calStartPitT = calPitDeg;
+            calStartYawE = calYawEnc;
+            calStartPitE = calPitEnc;
+            calStartCaptured = true;
+            calResultValid = false;
+
+            calStatus.Text =
+                $"Başlangıç: yaw {calStartYawT:0.00}° (enk {calStartYawE:0.00})   " +
+                $"pitch {calStartPitT:0.00}° (enk {calStartPitE:0.00})\n" +
+                "Şimdi MANUEL modda tareti tek yönde çevirin, sonra Hesapla.";
+            calStatus.Foreground = BrDim;
+        }
+
+        private void CalCompute()
+        {
+            if (!calStartCaptured)
+            {
+                calStatus.Text = "Önce başlangıcı kaydedin.";
+                calStatus.Foreground = BrWarn;
+                return;
+            }
+
+            double dYawT = calYawTurret - calStartYawT;
+            double dPitT = calPitDeg - calStartPitT;
+            double dYawE = calYawEnc - calStartYawE;
+            double dPitE = calPitEnc - calStartPitE;
+
+            var report = new System.Text.StringBuilder();
+            report.AppendLine(
+                $"Yaw:   komut {dYawT:0.00}°   enkoder {dYawE:0.00}°");
+            report.AppendLine(
+                $"Pitch: komut {dPitT:0.00}°   enkoder {dPitE:0.00}°");
+
+            calResultValid = false;
+
+            // An encoder jump beyond 180 degrees means the reading wrapped
+            // through zero, and the subtraction is meaningless.
+            if (Math.Abs(dYawE) > 180 || Math.Abs(dPitE) > 180)
+            {
+                report.AppendLine("⚠ Enkoder 0/360 noktasından geçmiş olabilir. " +
+                                  "Sarma noktasından uzakta tekrarlayın.");
+                calStatus.Text = report.ToString();
+                calStatus.Foreground = BrBad;
+                return;
+            }
+
+            double yawGear = GetTune(turretTunes, "yaw_gear");
+            double pitchGear = GetTune(turretTunes, "pitch_gear");
+
+            if (Math.Abs(dYawE) >= 2.0 && Math.Abs(dYawT) >= 2.0)
+            {
+                calNewYawGear = yawGear * (dYawT / dYawE);
+                report.AppendLine(
+                    $"→ Yaw dişli: {yawGear:0.000} yerine {calNewYawGear:0.000}");
+                calResultValid = true;
+            }
+            else
+            {
+                report.AppendLine("Yaw: hareket çok küçük, ölçülmedi (≥2° gerekir).");
+                calNewYawGear = yawGear;
+            }
+
+            if (Math.Abs(dPitE) >= 2.0 && Math.Abs(dPitT) >= 2.0)
+            {
+                calNewPitchGear = pitchGear * (dPitT / dPitE);
+                report.AppendLine(
+                    $"→ Pitch dişli: {pitchGear:0.000} yerine {calNewPitchGear:0.000}");
+                calResultValid = true;
+            }
+            else
+            {
+                report.AppendLine("Pitch: hareket çok küçük, ölçülmedi (≥2° gerekir).");
+                calNewPitchGear = pitchGear;
+            }
+
+            // Commanded and measured should track. A large gap is either a
+            // wrong gear ratio or mechanical slip, and this measurement alone
+            // cannot tell you which.
+            double slipYaw = Math.Abs(dYawE) > 0.01
+                ? Math.Abs(dYawT / dYawE) : 1.0;
+            if (slipYaw > 1.15 || slipYaw < 0.87)
+                report.AppendLine("⚠ Yaw'da %15 üzeri sapma: yanlış dişli oranı " +
+                                  "VEYA mekanik kayma. Kayışı/kavramayı kontrol edin.");
+
+            calStatus.Text = report.ToString().TrimEnd();
+            calStatus.Foreground = calResultValid ? BrOk : BrWarn;
+        }
+
+        private void CalApply()
+        {
+            if (!calResultValid)
+            {
+                calStatus.Text = "Uygulanacak geçerli bir ölçüm yok.";
+                calStatus.Foreground = BrWarn;
+                return;
+            }
+
+            if (calNewYawGear >= 0.1 && calNewYawGear <= 100.0)
+            {
+                SetTune(turretTunes, "yaw_gear", calNewYawGear);
+                PublishConfigKey("/turret/config", "yaw_gear",
+                                 Math.Round(calNewYawGear, 4), "Yaw dişli oranı");
+            }
+            if (calNewPitchGear >= 0.1 && calNewPitchGear <= 100.0)
+            {
+                SetTune(turretTunes, "pitch_gear", calNewPitchGear);
+                PublishConfigKey("/turret/config", "pitch_gear",
+                                 Math.Round(calNewPitchGear, 4), "Pitch dişli oranı");
+            }
+
+            calStatus.Text = "Uygulandı. Ölçümü tekrarlayın: komut ve enkoder " +
+                             "artık birbirine yakın olmalı.";
+            calStatus.Foreground = BrOk;
+            calStartCaptured = false;
+        }
+
+        private double GetTune(List<TuneRow> group, string key)
+        {
+            var row = group.FirstOrDefault(r => r.Key == key);
+            return row?.Slider.Value ?? 1.0;
+        }
+
+        private void SetTune(List<TuneRow> group, string key, double value)
+        {
+            var row = group.FirstOrDefault(r => r.Key == key);
+            if (row == null) return;
+            if (value < row.Slider.Minimum || value > row.Slider.Maximum) return;
+            row.Slider.Value = value;
+            row.ValueLabel.Text = value.ToString(row.Fmt, CultureInfo.InvariantCulture);
         }
 
         private void SetCalibBox(string key, JToken token, string fmt)

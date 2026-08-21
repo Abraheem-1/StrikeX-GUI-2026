@@ -128,6 +128,9 @@ namespace HSS_GUI_Real_Data_with_ROS2
         private TextBlock teleServoText, teleLinkText, teleAgeText;
 
         private ComboBox priorityModeCombo;
+        private ComboBox aimPointCombo;
+        private bool suppressAimPoint = false;
+        private CheckBox orphanBalloonCheck;
         private CheckBox requireRangeCheck;
         private readonly Dictionary<string, TextBox> threatRankBoxes = new();
         private readonly Dictionary<string, TextBox> calibBoxes = new();
@@ -298,9 +301,69 @@ namespace HSS_GUI_Real_Data_with_ROS2
             BuildTargetsPanel();
             BuildInterlockPanel();
             BuildTelemetryPanel();
-            BuildTuneGroup(PerceptionTuningHost, PerceptionDefs, perceptionTunes,
+            var perceptionNote = BuildTuneGroup(
+                           PerceptionTuningHost, PerceptionDefs, perceptionTunes,
                            "/perception/config",
                            "Algılama ayarları. Kaydırıcı bırakıldığında yayınlanır.");
+
+            if (perceptionNote.Parent is StackPanel perceptionStack)
+            {
+                perceptionStack.Children.Insert(1, SectionHead("Nişan noktası"));
+
+                aimPointCombo = new ComboBox
+                {
+                    Margin = new Thickness(0, 2, 0, 2),
+                    FontFamily = FF,
+                    FontSize = 12
+                };
+                aimPointCombo.Items.Add("auto");
+                aimPointCombo.Items.Add("balloon");
+                aimPointCombo.Items.Add("aircraft");
+                aimPointCombo.SelectedIndex = 0;
+                aimPointCombo.SelectionChanged += (s, e) =>
+                {
+                    if (suppressAimPoint) return;
+                    var v = aimPointCombo.SelectedItem as string;
+                    if (string.IsNullOrEmpty(v)) return;
+                    PublishConfigKey("/perception/config", "aim_point", v,
+                                     "Nişan noktası");
+                    if (v == "aircraft")
+                        LogMessage("WARNING",
+                            "Nişan noktası UÇAK — maketin gövdesine nişan alınır, " +
+                            "balona değil. Yalnızca test için.");
+                };
+                perceptionStack.Children.Insert(2, aimPointCombo);
+
+                var aimNote = Txt("auto: balon varsa balon, yoksa uçak.  " +
+                                  "balloon: yalnızca balon.  " +
+                                  "aircraft: her zaman uçak — TEST.",
+                                  BrFaint, 10);
+                aimNote.TextWrapping = TextWrapping.Wrap;
+                aimNote.Margin = new Thickness(0, 0, 0, 8);
+                perceptionStack.Children.Insert(3, aimNote);
+
+                orphanBalloonCheck = new CheckBox
+                {
+                    Content = "Sahipsiz balonları hedef olarak izle (TEST)",
+                    Foreground = Brushes.White,
+                    FontFamily = FF,
+                    FontSize = 12,
+                    IsChecked = false,
+                    Margin = new Thickness(0, 0, 0, 2)
+                };
+                orphanBalloonCheck.Checked += (s, e) => PublishOrphanBalloons();
+                orphanBalloonCheck.Unchecked += (s, e) => PublishOrphanBalloons();
+                perceptionStack.Children.Insert(4, orphanBalloonCheck);
+
+                var orphanNote = Txt("Uçağa bağlı olmayan balonlar da hedef " +
+                                     "listesinde görünür. ANGAJE EDİLEMEZ: " +
+                                     "balon rengi dost/düşman bilgisi taşımaz, " +
+                                     "uçak olmadan kimlik yoktur. Sadece takip " +
+                                     "testi için.", BrWarn, 10);
+                orphanNote.TextWrapping = TextWrapping.Wrap;
+                orphanNote.Margin = new Thickness(0, 0, 0, 8);
+                perceptionStack.Children.Insert(5, orphanNote);
+            }
             BuildEngagementPanel();
             turretEchoNote = BuildTuneGroup(TurretTuningHost, TurretDefs, turretTunes,
                            "/turret/config",
@@ -1949,6 +2012,17 @@ namespace HSS_GUI_Real_Data_with_ROS2
             PublishConfigKey("/turret/config", "torque", on, "Servo torku");
             LogMessage(on ? "INFO" : "WARNING",
                        on ? "Servo torku AÇILDI" : "Servo torku KAPATILDI — taret elle hareket edebilir");
+        }
+
+        private void PublishOrphanBalloons()
+        {
+            bool on = orphanBalloonCheck.IsChecked == true;
+            PublishConfigKey("/perception/config", "track_orphan_balloons", on,
+                             "Sahipsiz balon takibi");
+            if (on)
+                LogMessage("WARNING",
+                    "Sahipsiz balon takibi AÇIK — TEST modu, bu hedefler " +
+                    "angaje edilemez");
         }
 
         /// One-shot turret actions on /turret/command. A bare string, like

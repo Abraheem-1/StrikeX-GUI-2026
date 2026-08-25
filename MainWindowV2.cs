@@ -131,6 +131,7 @@ namespace HSS_GUI_Real_Data_with_ROS2
         private ComboBox aimPointCombo;
         private bool suppressAimPoint = false;
         private CheckBox orphanBalloonCheck;
+        private CheckBox agnosticNmsCheck;
         private CheckBox requireRangeCheck;
         private readonly Dictionary<string, TextBox> threatRankBoxes = new();
         private readonly Dictionary<string, TextBox> calibBoxes = new();
@@ -174,7 +175,8 @@ namespace HSS_GUI_Real_Data_with_ROS2
             ("gate_fraction",           "Eşleme kapısı (oran)",     0.02,  0.40,  0.08, "0.000", false, "İz eşleme yarıçapı, görüntü genişliğinin oranı"),
             ("link_grace_s",            "Bağ toleransı",            0.00,  3.00,  0.50, "0.00",  false, "Uçak-balon bağı kopmadan önceki süre"),
             ("balloon_size_m",          "Balon çapı (m)",           0.08,  0.30,  0.14, "0.000", false, "Menzil hesabında kullanılan gerçek çap"),
-            ("max_step_deg",            "Azami adım (derece)",      1.00,  45.00, 15.00,"0.0",   false, "Tek karede izin verilen en büyük açı sıçraması"),
+            ("max_step_deg",            "Azami adım (derece)",      1.00,  45.00, 15.00,"0.0",   false, "Tek karede izin verilen en büyük açı sicramasi"),
+            ("lead_time_s",             "Öngörü süresi (s)",        0.00,  0.30,  0.00, "0.000", false, "Hareketli hedef icin ileri tahmin. 0 = kapali, 0.06 iyi baslangic"),
             ("max_horizontal_fraction", "Azami yatay kayma",        0.02,  0.50,  0.06, "0.000", false, "Uçak ile balon arasındaki azami yatay fark"),
             ("max_vertical_ratio",      "Azami dikey oran",         0.50,  10.00, 3.00, "0.0",   false, "Balonun uçağın ne kadar altında olabileceği"),
         };
@@ -186,7 +188,7 @@ namespace HSS_GUI_Real_Data_with_ROS2
             ("aim_tolerance_deg",       "Nişan toleransı — ATEŞ",   0.10,  5.00,  0.80, "0.00", false, "ATEŞ KAPISI. Firmware ATOL ile karistirmayin"),
             ("dwell_s",                 "Bekleme süresi (s)",       0.00,  3.00,  0.30, "0.00", false, "Nişanda ne kadar kalınmalı"),
             ("cooldown_s",              "Atış arası süre (s)",      0.00,  5.00,  1.00, "0.00", false, "İki atış arasındaki asgari süre"),
-            ("min_lock_s",              "Asgari kilit süresi (s)",  0.00,  3.00,  0.30, "0.00", false, "Kilidin oturmuş sayılması için gereken süre"),
+            ("min_lock_s",              "Asgari kilit süresi (s)",  0.00,  3.00,  0.30, "0.00", false, "Kilidin oturmuş sayılması için gereken süre"),aww
             ("lock_grace_s",            "Kilit toleransı (s)",      0.00,  3.00,  0.50, "0.00", false, "Hedef kaybolduğunda kilidin korunma süresi"),
             ("switch_margin_fraction",  "Hedef değiştirme payı",    0.00,  1.00,  0.20, "0.00", false, "Yeni hedefin ne kadar iyi olması gerekir"),
             ("turret_stale_s",          "Taret verisi bayatlama",   0.10,  5.00,  1.00, "0.00", false, "Telemetri bu süreden eskiyse ateş engellenir"),
@@ -363,6 +365,27 @@ namespace HSS_GUI_Real_Data_with_ROS2
                 orphanNote.TextWrapping = TextWrapping.Wrap;
                 orphanNote.Margin = new Thickness(0, 0, 0, 8);
                 perceptionStack.Children.Insert(5, orphanNote);
+
+                agnosticNmsCheck = new CheckBox
+                {
+                    Content = "Sınıftan bağımsız NMS",
+                    Foreground = Brushes.White,
+                    FontFamily = FF,
+                    FontSize = 12,
+                    IsChecked = false,
+                    Margin = new Thickness(0, 6, 0, 2)
+                };
+                agnosticNmsCheck.Checked += (s, e) => PublishAgnosticNms();
+                agnosticNmsCheck.Unchecked += (s, e) => PublishAgnosticNms();
+                perceptionStack.Children.Insert(6, agnosticNmsCheck);
+
+                var nmsNote = Txt("Aynı nesne üzerinde çakışan kutuları sınıfa " +
+                                  "bakmadan bastırır. Bir maketin hem dost hem " +
+                                  "düşman olarak iki kez algılanmasını önler.",
+                                  BrFaint, 10);
+                nmsNote.TextWrapping = TextWrapping.Wrap;
+                nmsNote.Margin = new Thickness(0, 0, 0, 8);
+                perceptionStack.Children.Insert(7, nmsNote);
             }
             BuildEngagementPanel();
             turretEchoNote = BuildTuneGroup(TurretTuningHost, TurretDefs, turretTunes,
@@ -2023,6 +2046,13 @@ namespace HSS_GUI_Real_Data_with_ROS2
                 LogMessage("WARNING",
                     "Sahipsiz balon takibi AÇIK — TEST modu, bu hedefler " +
                     "angaje edilemez");
+        }
+
+        private void PublishAgnosticNms()
+        {
+            PublishConfigKey("/perception/config", "agnostic_nms",
+                             agnosticNmsCheck.IsChecked == true,
+                             "Sınıftan bağımsız NMS");
         }
 
         /// One-shot turret actions on /turret/command. A bare string, like
